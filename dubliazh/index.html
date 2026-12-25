@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Дубляж</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0057B7">
+<meta name="description" content="Озвучує фільми й аніме українською просто в телефоні">
+<meta name="robots" content="noindex">
+<!-- Сторінка звертається лише до сховища рушія голосу й до Google, якщо ви ввели ключ. Відео з телефона не виходить. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src blob:; manifest-src 'self'; connect-src 'self' blob: https://generativelanguage.googleapis.com https://huggingface.co https://*.huggingface.co https://*.hf.co; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="main" data-mode="empty">
+
+<header class="stage head">
+  <noscript><p class="note bad">Увімкніть JavaScript: без нього додаток не працює.</p></noscript>
+  <div class="top"><h1>Дубляж</h1><button class="swap" type="button" id="swap" hidden>Інше відео</button></div>
+  <p class="lead" id="lead">Озвучує фільми й аніме українською просто в телефоні. Голоси схожі на справжні, музика й шуми лишаються.</p>
+  <input class="away" type="file" id="file" accept="video/*,.mp4,.mov,.m4v" aria-label="Вибрати відео">
+  <label class="pick loud" id="pick" for="file">Вибрати відео</label>
+  <p class="note" id="note" role="status">MP4 або MOV</p>
+  <button class="btn resume" type="button" id="resume" hidden></button>
+</header>
+
+<div class="screen" id="screen" hidden><video id="video" playsinline controls preload="auto"></video></div>
+
+<div class="stage tracks">
+  <fieldset class="seg which" id="which" hidden aria-label="Що слухати">
+    <label><input class="away" type="radio" name="hear" value="was"><span>Оригінал</span></label>
+    <label class="dub"><input class="away" type="radio" name="hear" value="new"><span>Дубляж</span></label>
+  </fieldset>
+  <div class="lane"><p><b>Оригінал</b><span id="nameA">японська</span></p><canvas id="laneA" aria-hidden="true"></canvas></div>
+  <div class="lane dub"><p><b>Дубляж</b><span id="nameB">українська</span></p><canvas id="laneB" aria-hidden="true"></canvas></div>
+</div>
+
+<section class="desk" aria-label="Налаштування та репліки">
+
+  <div class="panel" id="done" hidden>
+    <h2 id="doneT">Відео готове</h2>
+    <p id="doneP"></p>
+    <a class="btn main loud" id="save">Зберегти відео</a>
+    <button class="btn" type="button" id="share" hidden>Поділитися</button>
+    <div class="duo"><a class="btn" id="saveSubs">Субтитри</a><a class="btn" id="saveSound">Лише звук</a></div>
+    <p class="hint">Якщо публікуватимете відео, зазначте, що голос створив ШІ.</p>
+  </div>
+
+  <form id="form" novalidate>
+    <div class="row" id="partRow" hidden><span id="partL">Що озвучити</span>
+      <fieldset class="seg" aria-labelledby="partL">
+        <label><input class="away" type="radio" name="part" value="some" checked><span>Уривок</span></label>
+        <label><input class="away" type="radio" name="part" value="all"><span>Усе відео</span></label>
+      </fieldset>
+      <div class="duo full" id="partSet">
+        <button class="btn" type="button" id="fromHere">Почати звідси</button>
+        <select id="len" aria-label="Скільки озвучити"><option value="60">1 хвилина</option><option value="180">3 хвилини</option><option value="300" selected>5 хвилин</option><option value="600">10 хвилин</option></select>
+      </div>
+      <p class="hint full" id="partHint"></p></div>
+    <div class="row"><label for="from">Мова відео</label><select id="from"><option value="Japanese">Японська</option><option value="English">Англійська</option><option value="Korean">Корейська</option><option value="Chinese">Китайська</option><option value="unknown, detect it">Інша, хай визначить</option></select></div>
+    <div class="row"><label for="title">Назва фільму</label><input type="text" id="title" autocomplete="off" placeholder="Можна не писати">
+      <p class="hint full">Із назвою Gemini краще впізнає героїв та імена.</p></div>
+    <div class="row" id="engineRow"><span>Рушій голосу</span><button class="btn small" type="button" id="engine">Завантажити, 1 ГБ</button>
+      <div class="gauge full" id="engineBar" hidden><i></i></div>
+      <p class="hint full" id="engineHint">Один раз, краще через Wi-Fi. Далі голос створює сам телефон.</p></div>
+    <div class="row"><label for="key">Ключ Gemini</label><input type="password" id="key" autocomplete="off" spellcheck="false" aria-describedby="keyErr">
+      <p class="err full" id="keyErr" hidden></p>
+      <label class="tick full"><input type="checkbox" id="keep"><span>Запам'ятати ключ на цьому телефоні</span></label>
+      <p class="hint full">Gemini розпізнає мову й перекладає. Google отримає звук уривка та кілька кадрів із нього.</p>
+      <details><summary>Де взяти ключ</summary>
+        <ol>
+          <li>Відкрийте <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio</a> і ввійдіть у свій Google.</li>
+          <li>Натисніть Create API key і скопіюйте ключ сюди.</li>
+          <li>Нікому його не надсилайте, навіть у чат.</li>
+        </ol>
+        <p class="hint">Google видає ключі з 18 років. Є безкоштовний рівень із лімітами. Якщо Google попросить оплату, 5 хвилин відео коштуватимуть приблизно 10–20 центів.</p></details></div>
+    <label class="tick"><input type="checkbox" id="consent"><span>Маю дозвіл автора відео та людей, чиї голоси клонуються</span></label>
+    <p class="err" id="consentErr" hidden></p>
+    <p class="err" id="formErr" role="alert" hidden></p>
+    <button class="btn main loud" id="go">Розпізнати й перекласти</button>
+    <button class="link" type="button" id="byHand">Без ключа: впишу переклад сам</button>
+  </form>
+
+  <div class="panel" id="work" hidden>
+    <h2>Слухаю відео</h2>
+    <ol class="steps" id="steps">
+      <li data-s="prep"><span>Шукаю голоси під музикою</span><b></b></li>
+      <li data-s="hear"><span>Розпізнаю й перекладаю</span><b></b></li>
+      <li data-s="snap"><span>Розставляю репліки</span><b></b></li>
+    </ol>
+    <p class="hint">Зазвичай це до двох хвилин. Не закривайте додаток.</p>
+    <button class="btn" type="button" id="cancel">Скасувати</button>
+  </div>
+
+  <div class="panel" id="script" hidden>
+    <section>
+      <h2>Голос</h2>
+      <fieldset class="seg manner" id="manner" aria-label="Який голос"></fieldset>
+      <p class="hint" id="mannerHint"></p>
+      <button class="btn" type="button" id="trial">Послухати пробу</button>
+    </section>
+    <section>
+      <h2>Хто говорить</h2>
+      <ul class="cast" id="cast"></ul>
+      <input class="away" type="file" id="ownFile" accept="audio/*,video/*" tabindex="-1" aria-hidden="true">
+      <div class="row"><label for="gain">Гучність дубляжу</label><input type="range" id="gain" min="-8" max="8" step="1" value="0"></div>
+    </section>
+    <section>
+      <h2 id="linesT">Репліки</h2>
+      <p class="hint">Торкніться репліки, щоб послухати, виправити переклад або зробити її ще раз.</p>
+      <ol class="lines" id="lines"></ol>
+      <button class="link" type="button" id="addLine">Додати репліку тут, де стоїть відео</button>
+    </section>
+  </div>
+
+  <p class="legal"><button class="link" type="button" id="install" hidden>Встановити на телефон</button> <a href="about.html">Про додаток</a></p>
+</section>
+
+<div class="bar" id="bar" hidden>
+  <p class="bad" id="barErr" role="alert" hidden></p>
+  <div class="gauge" id="barGauge" hidden><i></i></div>
+  <div class="bar-in"><p id="barText" role="status"></p><button class="btn main" type="button" id="act"></button></div>
+</div>
+</main>
+</body>
+</html>
