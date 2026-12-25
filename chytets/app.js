@@ -310,22 +310,23 @@ async function dropVoice(v) {
  * ------------------------------------------------------------------ */
 let exacting = null;
 async function exactRow() {
-  const v = S.voice, had = await motor.exactly.saved(), copy = v && (v.codes ? v : S.voices.find(x => x.from === v.id)); $('exactStep').hidden = !v || !!motor.glance(); if (exacting || !v) return;
-  $('exactHint').textContent = copy ? `Готова: «${copy.name}». Натисніть «Послухати» біля неї та біля звичайної й порівняйте.` : had ? 'Телефон уважно послухає зразок. Це кілька хвилин, і екран може підгальмовувати.' : 'Один раз треба завантажити ще 2,8 ГБ, краще через Wi-Fi. Тоді телефон кілька хвилин слухатиме зразок.';
-  $('exact').hidden = !!copy; $('exact').textContent = had ? `Зробити точну копію: ${v.name}` : 'Завантажити 2,8 ГБ і зробити'; $('exactDrop').hidden = !had; $('exactPen').hidden = true;
+  const v = S.voice, had = await motor.exactly.saved(), copy = v && (v.codes ? v : S.voices.find(x => x.from === v.id)); $('exactStep').hidden = !!motor.glance(); if (exacting) return;
+  $('exactHint').textContent = !v ? had ? 'Уже завантажено. Тепер збережіть голос у пункті 2.' : 'Один раз треба завантажити ще 2,8 ГБ, краще через Wi-Fi. Можна почати вже зараз, а голос зберегти тим часом.' : copy ? `Готова: «${copy.name}». Натисніть «Послухати» біля неї та біля звичайної й порівняйте.` : had ? 'Телефон уважно послухає зразок. Це кілька хвилин, і екран може підгальмовувати.' : 'Один раз треба завантажити ще 2,8 ГБ, краще через Wi-Fi. Тоді телефон кілька хвилин слухатиме зразок.';
+  $('exact').hidden = !!copy || (!v && had); $('exact').textContent = !v ? 'Завантажити 2,8 ГБ' : had ? `Зробити точну копію: ${v.name}` : 'Завантажити 2,8 ГБ і зробити'; $('exactDrop').hidden = !had; $('exactPen').hidden = true;
 }
 $('exact').onclick = async () => {
-  if (exacting) return exacting.abort(); const v = S.voice; if (!v || v.codes) return; hush(); halt(); fine('exactErr'); const me = exacting = new AbortController(), b = $('exact'); b.textContent = 'Спинити'; $('exactDrop').hidden = true; $('exactPen').hidden = false; pen('exactPen', 0); trail.begin('точна копія'); let how = '';
+  if (exacting) return exacting.abort(); let v = S.voice; if (v?.codes) return; hush(); halt(); fine('exactErr'); const me = exacting = new AbortController(), b = $('exact'); b.textContent = 'Спинити'; $('exactDrop').hidden = true; $('exactPen').hidden = false; pen('exactPen', 0); trail.begin('точна копія'); let how = '';
   try {
     await awake(async () => {
       if (!await motor.exactly.saved()) { trail.step('завантаження'); $('exactHint').textContent = 'Готую завантаження'; await motor.exactly.download(p => { $('exactHint').textContent = `Завантажено ${mb(p.loaded)} з ${mb(p.total)}. Якщо зв'язок обірветься, готове не пропаде.`; pen('exactPen', p.loaded / p.total); }, me.signal); }
+      v ||= S.voice?.codes ? null : S.voice; if (!v) { how = 'завантажено'; return; }   // голос могли зберегти, поки тривало завантаження
       trail.step('слухаю'); const t0 = Date.now(), say = p => { $('exactHint').textContent = `Слухаю голос: ${percent(p)}, минуло ${span((Date.now() - t0) / 1000)}. Не закривайте додаток.`; pen('exactPen', p); }; say(0); let at = 0; const tick = setInterval(() => say(at), 1000);
       let codes; try { codes = await motor.exactly.encode(toFloat(record.brief(v.sample)), p => { at = p; say(p); }, me.signal); } finally { clearInterval(tick); }
       if (!S.voices.includes(v)) return; const when = Date.now(), base = `${v.name}, точна копія`; let name = base; for (let k = 2; S.voices.some(x => x.name === name); k++) name = `${base} ${k}`;
       const x = { ...v, id: 'voice:' + when, name, codes, from: v.id, key: undefined, cal: { ...START, ...v.cal, range: 0, close: false }, tuned: false, left: null, when }; await keepVoice(x); if (!(await memory.get('files', x.id))?.codes) throw new Oops('Телефон не зберіг копію: замало вільного місця. Звільніть пам\'ять і спробуйте ще раз.'); S.voices.push(x); choose(x); how = `${codes.length / 10} кадрів`;
     });
   } catch (e) { how = me.signal.aborted ? 'Скасовано' : e.message; if (!me.signal.aborted) oops('exactErr', e); }
-  exacting = null; journal(trail.end(how)); refresh(); if (S.voice?.from === v.id) $('voices').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+  exacting = null; journal(trail.end(how)); refresh(); if (v && S.voice?.from === v.id) $('voices').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
 };
 $('exactDrop').onclick = async () => { if (!confirm('Прибрати з телефона 2,8 ГБ? Готові точні копії лишаться й далі читатимуть. Для нової копії доведеться завантажити їх ще раз.')) return; $('exactDrop').disabled = true; await motor.exactly.drop(); $('exactDrop').disabled = false; exactRow(); };
 
@@ -379,7 +380,7 @@ $('recSave').onclick = async () => {
   hush(); halt(); $('recSave').disabled = true; try {
     const base = $('name').value.trim() || `Голос ${S.voices.length + 1}`, when = Date.now(); let name = base; for (let k = 2; S.voices.some(v => v.name === name); k++) name = `${base} ${k}`;
     const v = { id: 'voice:' + when, name, cut: 3, sample: toInt16(await made()), cal: { ...(S.voice?.tuned ? S.voice.cal : START) }, tuned: false, left: null, when };   // починаємо з того, що вже підібрано на цьому телефоні
-    await keepVoice(v); if (!(await memory.get('files', v.id))?.sample) throw new Oops('Телефон не зберіг голос: замало вільного місця. Звільніть пам\'ять і спробуйте ще раз.'); S.voices.push(v); choose(v); $('name').value = ''; navigator.storage?.persist?.().catch(() => {}); forgetFresh(); note(''); $('consent').checked = false; refresh(); $('tuneStep').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' }); } catch (e) { oops('recErr', e); } $('recSave').disabled = false;
+    await keepVoice(v); if (!(await memory.get('files', v.id))?.sample) throw new Oops('Телефон не зберіг голос: замало вільного місця. Звільніть пам\'ять і спробуйте ще раз.'); S.voices.push(v); choose(v); $('name').value = ''; navigator.storage?.persist?.().catch(() => {}); forgetFresh(); note(''); $('consent').checked = false; refresh(); $($('exactStep').hidden ? 'tuneStep' : 'exactStep').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' }); } catch (e) { oops('recErr', e); } $('recSave').disabled = false;
 };
 
 /* ------------------------------------------------------------------ *
@@ -426,7 +427,7 @@ $('enough').onclick = async () => { const v = S.voice; if (v) { v.tuned = true; 
 { const s = document.querySelector(`input[name=style][value=${store.get('style', 'scene')}]`); if (s) s.checked = true; }
 let prompt; addEventListener('beforeinstallprompt', e => { e.preventDefault(); prompt = e; $('install').hidden = false; }); $('install').onclick = async () => { prompt?.prompt(); await prompt?.userChoice; $('install').hidden = true; }; addEventListener('appinstalled', () => $('install').hidden = true);
 if ('serviceWorker' in navigator && isSecureContext) {
-  const old = navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (old && S.mode === 'write' && !$('text').value && !S.pics.length && !S.play) location.reload(); });
+  const old = navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (old && S.mode === 'write' && !$('text').value && !S.pics.length && !S.play && !exacting) location.reload(); });
   navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
 }
 history.replaceState({ mode: 'write', depth: 0 }, '', location.href);
