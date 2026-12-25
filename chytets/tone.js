@@ -1,6 +1,6 @@
 // Як звучить читець: спільні налаштування голосу з калібрування і стиль кожної фрази
 import { clamp } from './util.js';
-import { budget } from './motor.js';
+import { budget, INNER } from './motor.js';
 import { sounds, bare } from './say.js';
 
 export const MOODS = { neutral: 'рівно', calm: 'лагідно', happy: 'радісно', angry: 'сердито', sad: 'сумно', scared: 'налякано', confused: 'розгублено' };
@@ -20,17 +20,17 @@ export const LEVEL = { normal: 0, shout: 2.5, whisper: -7 };    // наскіл�
 /** Налаштування голосу. Починаємо з цих, решту вирішує калібрування. */
 export const START = { sounds: false, clear: true, close: false, rate: 26, tempo: 0, range: 0, feel: 1 };
 
-/** Запит до рушія. few, sounds, pick, cond, hold каже motor.speak: він знає, що вміє цей телефон */
-export function plan({ text, id, mood = 'neutral', how = 'normal', seed, cal, few, sounds: byEar, pick, cond, hold }) {
+/** Запит до рушія. id: голос за зразком, codes: точна копія. few, sounds, pick, cond, hold каже motor.speak: він знає, що вміє цей телефон */
+export function plan({ text, id, codes, mood = 'neutral', how = 'normal', seed, cal, few, sounds: byEar, pick, cond, hold }) {
   const plain = bare(text), feel = cal.feel ?? 1, doses = {};
   const add = (list, k = 1) => { for (const [n, d] of Object.entries(list)) doses[n] = (doses[n] || 0) + d * k; };
   if (cal.clear) add({ 'room.clean': 2, 'mood.clarity': 1, ...(how === 'normal' && { 'delivery.conversational': -2 }) });
   if (cal.range) add({ 'pitch.pitch_range': cal.range }); if (cal.tempo) add({ 'delivery.tempo': cal.tempo });
   add(MOOD[mood] || {}, feel); add(HOW[how] || {}, how === 'normal' ? 1 : clamp(feel, .8, 1.1));
-  const controls = {}; for (const [k, d] of Object.entries(doses)) { const x = +clamp(d, -(MOST[k] || 3), MOST[k] || 3).toFixed(2); if (Math.abs(x) >= .05) controls[k] = x; }
+  const controls = {}; for (const [k, d] of Object.entries(doses)) { const x = +clamp(d, -(MOST[k] || 3), MOST[k] || 3).toFixed(2); if (Math.abs(x) >= .05 && (!codes || INNER.test(k))) controls[k] = x; }   // точна копія бере звучання із самого запису: ручки зразка до неї не підходять
   const boost = cal.close && !few, use = pick(controls);
   return {
-    text: byEar ? sounds(text) : plain, language: 'uk', speaker_mode: 'embedding', speaker_embedding_id: id, stream: false, format: 'pcm', seed,
+    text: byEar ? sounds(text) : plain, language: 'uk', ...(codes ? { speaker_mode: 'reference', speaker_reference_codes: codes } : { speaker_mode: 'embedding', speaker_embedding_id: id }), stream: false, format: 'pcm', seed,
     max_tokens: budget(plain),
     short_text: 'off', ...(boost && { speaker_cfg_scale: 1.6 }), ...(Object.keys(use).length && { controls: use }),
     ...(hold && mood !== 'neutral' && feel >= 1 && Object.keys(use).some(k => /^emotions/.test(k)) && { steer_hold: .5 }),   // у довгій фразі почуття не має згасати одразу
@@ -52,13 +52,13 @@ export const ROUNDS = [
   { id: 'close', line: 1, to: { close: true }, words: ['звичайна схожість', 'сильніше тримається за зразок'] },
   { id: 'slow', line: 1, to: { rate: 22.5, tempo: -.3 }, words: ['звичайний темп', 'повільніше'], miss: 'fast' },
   { id: 'fast', line: 1, only: true, to: { rate: 31, tempo: .35 }, words: ['звичайний темп', 'швидше'] },
-  { id: 'lively', line: 0, to: { range: 1 }, words: ['спокійна мелодія голосу', 'жвавіша мелодія голосу'], miss: 'even' },
-  { id: 'even', line: 0, only: true, to: { range: -.8 }, words: ['звичайна мелодія голосу', 'рівніша мелодія голосу'] },
+  { id: 'lively', line: 0, light: true, to: { range: 1 }, words: ['спокійна мелодія голосу', 'жвавіша мелодія голосу'], miss: 'even' },
+  { id: 'even', line: 0, only: true, light: true, to: { range: -.8 }, words: ['звичайна мелодія голосу', 'рівніша мелодія голосу'] },
   { id: 'feel', line: 2, from: { feel: .7 }, to: { feel: 1.3 }, words: ['стримані почуття', 'сильні почуття'], needs: 'moods' }
 ];
 const patch = (p, c) => ({ ...c, ...(typeof p === 'function' ? p(c) : p) });
 /** Наступна пара для налаштувань cal: { id, line, a, b, words } або null, коли все підібрано */
 export function pair(id, cal) { const r = ROUNDS.find(x => x.id === id); return { ...r, a: patch(r.from || {}, cal), b: patch(r.to, cal), words: typeof r.words === 'function' ? r.words(cal) : r.words }; }
-export const order = skills => ROUNDS.filter(r => !r.only && (!r.needs || skills[r.needs])).map(r => r.id);
+export const order = (skills, exact) => ROUNDS.filter(r => !r.only && (!r.needs || skills[r.needs]) && !(exact && r.light)).map(r => r.id);
 /** Підсумок словами */
 export const about = c => [c.clear ? 'чітка вимова' : 'м\'яка вимова', c.sounds && 'за українськими звуками', c.close && 'сильніша схожість', c.rate < 25 ? 'повільніше' : c.rate > 28 ? 'швидше' : '', c.range > 0 ? 'жвавіше' : c.range < 0 ? 'рівніше' : '', c.feel < 1 ? 'стримані почуття' : c.feel > 1 ? 'сильні почуття' : ''].filter(Boolean).join(', ');

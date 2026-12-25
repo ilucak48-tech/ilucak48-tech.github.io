@@ -28,34 +28,59 @@ const explain = e => {
     : /memory|lost|allocation/i.test(s) ? new Oops('Телефону забракло пам\'яті для рушія. Закрийте інші програми й відкрийте додаток знову.', s)
     : new Oops('Рушій голосу не запустився.', s);
 };
-async function fits() {                                        // чи підходить телефон і чи є місце
+async function fits(need = 1.3e9, have = saved) {              // чи підходить телефон і чи є місце
   const bad = await support(); if (bad) throw new Oops(bad, '', 'gpu');
-  navigator.storage?.persist?.().catch(() => {}); if (await saved()) return;
+  navigator.storage?.persist?.().catch(() => {}); if (await have()) return;
   const e = await navigator.storage?.estimate?.().catch(() => null), left = e ? e.quota - e.usage : Infinity;
-  if (left < 1.3e9) throw new Oops('Замало вільного місця: рушію треба понад 1 ГБ. Звільніть пам\'ять телефона й спробуйте ще раз.', `вільно для додатка ${(left / 1e9).toFixed(1)} ГБ`);
+  if (left < need) throw new Oops(`Замало вільного місця: треба ще ${need > 2e9 ? '3' : 'понад 1'} ГБ. Звільніть пам\'ять телефона й спробуйте ще раз.`, `вільно для додатка ${(left / 1e9).toFixed(1)} ГБ`);
 }
 
 /** Лише покласти рушій у телефон, не запускаючи. Запущений займає понад 1 ГБ оперативної пам'яті, і Android міг би закрити сторінку, поки людина вибирає відео чи бере ключ. */
-export async function download(onpart = () => {}) {
-  await fits();
+export async function download(onpart) { await fits(); await fetchAll(['backbone', 'zac', 'spk'], onpart); try { localStorage.setItem('dub.engine', REV); } catch {} }
+/** Файли рушія → пам'ять телефона, по одному: якщо зв'язок обірветься, готові не пропадуть. keep: зберегти й перелік ваг */
+async function fetchAll(models, onpart = () => {}, signal, keep) {
   try {
     const shelf = await caches.open(SHELF), list = []; let total = 0, done = 0;
-    for (const m of ['backbone', 'zac', 'spk']) {
-      const r = await fetch(`${BASE}${m}/manifest.json`); if (!r.ok) throw new Error(`failed to fetch ${m}: ${r.status}`);
-      const man = await r.json(), size = man.shards.map(() => 0); for (const t of Object.values(man.tensors)) size[t.shard] += t.nbytes + (t.scales_nbytes || 0);
+    for (const m of models) {
+      const r = await fetch(`${BASE}${m}/manifest.json`, { signal }); if (!r.ok) throw new Error(`failed to fetch ${m}: ${r.status}`);
+      if (keep) await shelf.put(`${BASE}${m}/manifest.json`, r.clone()); const man = await r.json(), size = man.shards.map(() => 0); for (const t of Object.values(man.tensors)) size[t.shard] += t.nbytes + (t.scales_nbytes || 0);
       man.shards.forEach((name, i) => { list.push([`${BASE}${m}/${name}`, size[i]]); total += size[i]; });
     }
     for (const [url, size] of list) {
       if (!await shelf.match(url)) {
-        const r = await fetch(url), want = +r.headers.get('content-length') || 0; let got = 0; if (!r.ok || !r.body) throw new Error(`failed to fetch ${url}: ${r.status}`);
+        const r = await fetch(url, { signal }), want = +r.headers.get('content-length') || 0; let got = 0; if (!r.ok || !r.body) throw new Error(`failed to fetch ${url}: ${r.status}`);
         await shelf.put(url, new Response(r.body.pipeThrough(new TransformStream({ transform(c, to) { got += c.byteLength; onpart({ loaded: done + Math.min(got, size), total }); to.enqueue(c); } })), { headers: { 'content-type': 'application/octet-stream' } }));
         if (want && got !== want) { await shelf.delete(url); throw new Error(`failed to fetch ${url}: truncated (${got}/${want})`); }
       }
       done += size; onpart({ loaded: done, total });
     }
-    try { localStorage.setItem('dub.engine', REV); } catch {}
-  } catch (e) { throw explain(e); }
+  } catch (e) { throw signal?.aborted ? signal.reason : explain(e); }
 }
+
+/* ------------------------------------------------------------------ *
+ *  Точна копія. Рушій уміє взяти за взірець не лише тембр, а сам запис, перекладений на його мову кодів.
+ *  Перекладає окрема велика модель (2,8 ГБ). Вона потрібна раз на кожен голос: далі досить кодів, а це кілька кілобайтів.
+ * ------------------------------------------------------------------ */
+const EXACT = ['encoder', 'teacher'];
+export const exactly = {
+  async saved() { try { return localStorage.getItem('dub.exact') === REV && await caches.has(SHELF); } catch { return false; } },
+  async download(onpart, signal) { await fits(3e9, exactly.saved); await fetchAll(EXACT, onpart, signal, true); try { localStorage.setItem('dub.exact', REV); } catch {} },
+  async drop() { try { localStorage.removeItem('dub.exact'); } catch {} const shelf = await caches.open(SHELF); for (const r of await shelf.keys()) if (EXACT.some(m => r.url.startsWith(`${BASE}${m}/`))) await shelf.delete(r); },
+  /** Запис (44,1 кГц, до 20 с) → коди, по 10 на кадр. Рахує окремий потік, частинами, тож пам'яті треба менше, ніж самому рушію. */
+  async encode(sample, onpart = () => {}, signal) {
+    const bad = await support(); if (bad) throw new Oops(bad, '', 'gpu'); signal?.throwIfAborted();
+    return new Promise((yes, no) => {
+      const w = new Worker(new URL('engine/exact.js', import.meta.url), { type: 'module' }), end = (f, v) => { w.terminate(); signal?.removeEventListener('abort', quit); f(v); }, quit = () => end(no, signal.reason);
+      signal?.addEventListener('abort', quit); w.onerror = e => end(no, new Oops('Точна копія не запустилася.', e.message || ''));
+      w.onmessage = ({ data }) => {
+        if (data.type === 'progress') return onpart(data.p); if (data.type === 'done') return end(yes, Int16Array.from(data.codes)); const s = String(data.message);
+        if (/failed to fetch/.test(s)) { try { localStorage.removeItem('dub.exact'); } catch {} return end(no, new Oops('Частини точної копії бракує. Натисніть кнопку ще раз: довантажиться лише те, чого немає.', s, 'net')); }
+        end(no, /memory|lost|allocation/i.test(s) ? new Oops('Телефону забракло пам\'яті. Закрийте інші програми, відкрийте додаток знову й спробуйте ще раз.', s) : new Oops('Точна копія не вийшла.', s));
+      };
+      w.postMessage({ pcm: sample, base: BASE }, [sample.buffer]);
+    });
+  }
+};
 
 export function load(onpart = () => {}) {
   if (dead) return Promise.reject(fallen());
@@ -127,7 +152,7 @@ async function generate(body, signal) {
  *  Що з цього вміє саме цей телефон. Відеочипи різні, тож перевіряємо на ділі:
  *  якщо замість голосу виходить тиша, відступаємо на щабель і запам'ятовуємо, що спрацювало.
  * ------------------------------------------------------------------ */
-const INNER = /^(delivery|mood|emotions|expressive|disfluency|mandarin_hidden|emphasis_nv_nodur)\./;   // ручки, що діють усередині моделі; решта змінює лише зразок
+export const INNER = /^(delivery|mood|emotions|expressive|disfluency|mandarin_hidden|emphasis_nv_nodur)\./;   // ручки, що діють усередині моделі; решта змінює лише зразок
 const STEPS = [{}, { inner: false }, { inner: false, outer: false }, { inner: false, outer: false, cond: false }], FIT = REV.slice(0, 8) + '.2';
 let fit = { v: FIT, step: 0, sure: false, sounds: null, rest: null };
 try { const f = JSON.parse(localStorage.getItem('dub.fit')); if (f?.v === FIT) fit = { ...fit, ...f }; } catch {}
@@ -157,7 +182,7 @@ export const budget = text => Math.round(15 * Math.min(60, Math.max(6, (text.mat
 export async function speak({ text, build, sounds = false, seed = 1, signal }) {
   const letters = (text.match(/\p{L}/gu) || []).length, few = text.trim().split(/\s+/).length <= 2 && !/[.!?…]\s*\p{L}/u.test(text), need = Math.max(.15, .35 * letters / 14), most = 2.5 + letters / 7.4, log = []; let spare = null;
   const go = async (k, s, shift, tail = few && can.pauses, voice = true, rest = can.pauses && fit.rest === true) => {
-    const t0 = performance.now(), body = build({ ...able(k), text: tail ? text + TAIL : rest ? text + REST : text, few, sounds: s, seed: seed + shift }); if (!voice) for (const f of ['speaker_embedding_id', 'speaker_cfg_scale', 'controls', 'steer_hold']) delete body[f];
+    const t0 = performance.now(), body = build({ ...able(k), text: tail ? text + TAIL : rest ? text + REST : text, few, sounds: s, seed: seed + shift }); if (!voice) for (const f of ['speaker_embedding_id', 'speaker_reference_codes', 'speaker_mode', 'speaker_cfg_scale', 'controls', 'steer_hold']) delete body[f];
     const x = await generate(body, signal), h = hark(x);
     const cut = !tail && torn(x, h.peak); log.push(`${voice ? k : 'без зразка'}${s ? 'з' : ''}${tail ? 'к' : rest ? 'п' : ''}: ${h.secs.toFixed(1)} с, чути ${h.voiced.toFixed(1)}, пік ${h.peak.toFixed(3)}${h.broken ? ', зіпсовано' : ''}${cut ? ', обірвано' : ''}, робота ${((performance.now() - t0) / 1000).toFixed(0)} с`);
     if (h.broken || h.peak < .004 || h.voiced < need) return null;

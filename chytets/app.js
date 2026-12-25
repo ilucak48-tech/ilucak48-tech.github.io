@@ -1,5 +1,5 @@
 // Читець: текст, фото або знімок екрана → фрази з ремарками → вибраний і відкалібрований голос
-import { $, Oops, clamp, comma, digest, memory, pause, percent, plural, portion, stamp, store, toFloat, toInt16 } from './util.js';
+import { $, Oops, clamp, comma, digest, memory, pause, percent, plural, portion, span, stamp, store, toFloat, toInt16 } from './util.js';
 import * as motor from './motor.js';
 import * as trail from './trail.js';
 import { dsp } from './dsp-client.js';
@@ -146,7 +146,8 @@ function ready(l) {                                            // дочекат
  *  Голос: одна черга до рушія, найближча до читця фраза перша
  * ------------------------------------------------------------------ */
 const takes = new Map(), want = new Map(); let making = false, heavy = 0;
-const voiceKey = v => v.key ||= digest(v.sample.filter((_, i) => i % 997 === 0).join());
+const voiceKey = v => v.key ||= digest(v.codes ? v.codes.join() : v.sample.filter((_, i) => i % 997 === 0).join());
+const rows = v => v.rows || Object.defineProperty(v, 'rows', { value: Array.from({ length: v.codes.length / 10 }, (_, i) => Array.from(v.codes.subarray(i * 10, i * 10 + 10))) }).rows;   // коди точної копії так, як їх чекає рушій; у пам'ять телефона не пишуться
 const sign = (o, cal, v) => voiceKey(v) + '.' + digest([o.say, o.mood, o.how, o.seed, JSON.stringify(cal)].join('|'));   // за першою частиною видно, чий це запис
 async function wake() {
   if (motor.isReady()) return; trail.step('рушій'); const had = await motor.saved(); let last = 0;
@@ -155,8 +156,8 @@ async function wake() {
 async function make(o, cal, v, signal) {                       // звук однієї фрази голосом v: 44,1 кГц, рівної гучності
   const sig = sign(o, cal, v); if (takes.has(sig)) return takes.get(sig);
   const old = await memory.get('takes', sig); if (old?.pcm) { takes.set(sig, old.pcm); return old.pcm; }
-  await wake(); S.loading?.('', 1); signal?.throwIfAborted(); const id = await motor.addVoice(v.name, toFloat(v.sample)); let x;
-  const t = performance.now(); try { x = await dsp.trim(await motor.speak({ text: o.say, seed: o.seed, sounds: cal.sounds, signal, build: a => plan({ ...a, id, mood: o.mood, how: o.how, cal }) }), R, .06, .13); } finally { trail.extra(motor.speak.log); }
+  await wake(); S.loading?.('', 1); signal?.throwIfAborted(); const who = v.codes ? { codes: rows(v) } : { id: await motor.addVoice(v.name, toFloat(v.sample)) }; let x;
+  const t = performance.now(); try { x = await dsp.trim(await motor.speak({ text: o.say, seed: o.seed, sounds: cal.sounds, signal, build: a => plan({ ...a, ...who, mood: o.mood, how: o.how, cal }) }), R, .06, .13); } finally { trail.extra(motor.speak.log); }
   S.pace = S.pace * .6 + .4 * clamp((performance.now() - t) / 1000 / Math.max(.3, x.length / R), .1, 30);
   const g = 10 ** (clamp(-18 + (LEVEL[o.how] || 0) - loud(x, R), -24, 24) / 20); for (let i = 0; i < x.length; i++) { const y = x[i] * g, a = Math.abs(y); x[i] = a > .8 ? Math.sign(y) * (.8 + .18 * Math.tanh((a - .8) / .18)) : y; }
   if (!S.voices.includes(v)) throw new DOMException('', 'AbortError');   // голос тим часом видалили
@@ -279,10 +280,10 @@ function roster() {
   if (now !== drawn) {
     drawn = now; $('who').replaceChildren(...list.map(v => el('option', { value: v.id, textContent: v.name })));
     $('voices').replaceChildren(...list.map(v => el('div', { className: 'voice' },
-      el('label', {}, el('input', { type: 'radio', name: 'voice', value: v.id, className: 'away', onchange: () => { choose(v); refresh(); } }), el('b', { textContent: v.name }), el('small', { textContent: v.cut ? `Зразок ${Math.round(v.sample.length / R)} с, ${v.tuned ? 'відкалібровано' : 'ще без калібрування'}` : 'Зразок зі старої версії. Видаліть його й візьміть голос ще раз.' })),
+      el('label', {}, el('input', { type: 'radio', name: 'voice', value: v.id, className: 'away', onchange: () => { choose(v); refresh(); } }), el('b', { textContent: v.name }), el('small', { textContent: v.cut ? `${v.codes ? 'Точна копія' : 'Зразок'} ${Math.round(v.codes ? v.codes.length / 150 : v.sample.length / R)} с, ${v.tuned ? 'відкалібровано' : 'ще без калібрування'}` : 'Зразок зі старої версії. Видаліть його й візьміть голос ще раз.' })),
       el('div', {}, el('button', { type: 'button', className: 'link', textContent: 'Послухати', onclick: e => audition(v, e.target) }), el('button', { type: 'button', className: 'link', textContent: 'Видалити', onclick: () => dropVoice(v) })))));
   }
-  for (const i of $('voices').querySelectorAll('input')) i.checked = i.value === S.voice?.id; $('who').value = S.voice?.id || '';
+  exactRow(); for (const i of $('voices').querySelectorAll('input')) i.checked = i.value === S.voice?.id; $('who').value = S.voice?.id || '';
 }
 $('who').onchange = () => { choose(S.voices.find(v => v.id === $('who').value)); refresh(); };
 /* Проба: кожен голос каже ту саму фразу, щоб їх можна було порівняти */
@@ -303,6 +304,30 @@ async function dropVoice(v) {
   S.voices.splice(S.voices.indexOf(v), 1); if (S.voice === v) choose(S.voices.at(-1)); if (!S.voice) S.lines = []; refresh();
   for (const k of [...takes.keys()]) if (mine(k)) takes.delete(k); await memory.drop('files', v.id); for (const k of await memory.keys('takes')) if (mine(k)) memory.drop('takes', k);
 }
+
+/* ------------------------------------------------------------------ *
+ *  Точна копія: велика модель один раз уважно слухає зразок, і голос стає в список поруч зі звичайним
+ * ------------------------------------------------------------------ */
+let exacting = null;
+async function exactRow() {
+  const v = S.voice, had = await motor.exactly.saved(), copy = v && (v.codes ? v : S.voices.find(x => x.from === v.id)); $('exactStep').hidden = !v || !!motor.glance(); if (exacting || !v) return;
+  $('exactHint').textContent = copy ? `Готова: «${copy.name}». Натисніть «Послухати» біля неї та біля звичайної й порівняйте.` : had ? 'Телефон уважно послухає зразок. Це кілька хвилин, і екран може підгальмовувати.' : 'Один раз треба завантажити ще 2,8 ГБ, краще через Wi-Fi. Тоді телефон кілька хвилин слухатиме зразок.';
+  $('exact').hidden = !!copy; $('exact').textContent = had ? `Зробити точну копію: ${v.name}` : 'Завантажити 2,8 ГБ і зробити'; $('exactDrop').hidden = !had; $('exactPen').hidden = true;
+}
+$('exact').onclick = async () => {
+  if (exacting) return exacting.abort(); const v = S.voice; if (!v || v.codes) return; hush(); halt(); fine('exactErr'); const me = exacting = new AbortController(), b = $('exact'); b.textContent = 'Спинити'; $('exactDrop').hidden = true; $('exactPen').hidden = false; pen('exactPen', 0); trail.begin('точна копія'); let how = '';
+  try {
+    await awake(async () => {
+      if (!await motor.exactly.saved()) { trail.step('завантаження'); $('exactHint').textContent = 'Готую завантаження'; await motor.exactly.download(p => { $('exactHint').textContent = `Завантажено ${mb(p.loaded)} з ${mb(p.total)}. Якщо зв'язок обірветься, готове не пропаде.`; pen('exactPen', p.loaded / p.total); }, me.signal); }
+      trail.step('слухаю'); const t0 = Date.now(), say = p => { $('exactHint').textContent = `Слухаю голос: ${percent(p)}, минуло ${span((Date.now() - t0) / 1000)}. Не закривайте додаток.`; pen('exactPen', p); }; say(0); let at = 0; const tick = setInterval(() => say(at), 1000);
+      let codes; try { codes = await motor.exactly.encode(toFloat(record.brief(v.sample)), p => { at = p; say(p); }, me.signal); } finally { clearInterval(tick); }
+      if (!S.voices.includes(v)) return; const when = Date.now(), base = `${v.name}, точна копія`; let name = base; for (let k = 2; S.voices.some(x => x.name === name); k++) name = `${base} ${k}`;
+      const x = { ...v, id: 'voice:' + when, name, codes, from: v.id, key: undefined, cal: { ...START, ...v.cal, range: 0, close: false }, tuned: false, left: null, when }; await keepVoice(x); if (!(await memory.get('files', x.id))?.codes) throw new Oops('Телефон не зберіг копію: замало вільного місця. Звільніть пам\'ять і спробуйте ще раз.'); S.voices.push(x); choose(x); how = `${codes.length / 10} кадрів`;
+    });
+  } catch (e) { how = me.signal.aborted ? 'Скасовано' : e.message; if (!me.signal.aborted) oops('exactErr', e); }
+  exacting = null; journal(trail.end(how)); refresh(); if (S.voice?.from === v.id) $('voices').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+};
+$('exactDrop').onclick = async () => { if (!confirm('Прибрати з телефона 2,8 ГБ? Готові точні копії лишаться й далі читатимуть. Для нової копії доведеться завантажити їх ще раз.')) return; $('exactDrop').disabled = true; await motor.exactly.drop(); $('exactDrop').disabled = false; exactRow(); };
 
 /* ------------------------------------------------------------------ *
  *  Новий голос: рушій, запис, згода
@@ -371,7 +396,7 @@ async function tune(fresh) {
   const play = async (s, pcm) => { halt(); const me = S.play = {}; for (const o of Object.values(side)) o.b.removeAttribute('data-now'); side[s].b.dataset.now = ''; await sound(pcm, me); side[s].b.removeAttribute('data-now'); if (S.play === me) S.play = null; };
   try {
     await awake(async () => {
-      await wake(); const rest = fresh ? null : todo(v), list = rest?.length ? [...rest] : order(motor.skills()); let total = list.length;
+      await wake(); const rest = fresh ? null : todo(v), list = rest?.length ? [...rest] : order(motor.skills(), !!v.codes); let total = list.length;
       /* Поки рушій працює, лічимо секунди: видно, що він не завис */
       const make1 = async (o, c, s) => { const t0 = Date.now(), tick = setInterval(() => { if (live) word(s, `готую… ${Math.round((Date.now() - t0) / 1000)} с`); }, 1000); word(s, 'готую…'); try { return await Promise.race([make(o, c, v, T.halt.signal), quit]); } catch (e) { if (e.kind !== 'silent') throw e; why = e; return null; } finally { clearInterval(tick); } }; let why = null;
       for (let k = 0; list.length && live; k++) {

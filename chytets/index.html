@@ -42,7 +42,7 @@
   <p class="err" id="writeErr" role="alert" hidden></p>
   <button class="btn main" type="button" id="go">Читати</button>
   <p class="hint" id="broke" hidden></p>
-  <p class="legal"><button class="link" type="button" id="install" hidden>Встановити на телефон</button><a href="about.html">Про додаток</a><span class="hint">Версія 4</span></p>
+  <p class="legal"><button class="link" type="button" id="install" hidden>Встановити на телефон</button><a href="about.html">Про додаток</a><span class="hint">Версія 5</span></p>
   <details id="trail" hidden><summary>Журнал останньої роботи</summary><p class="hint" id="trailText"></p></details>
 </section>
 
@@ -86,6 +86,13 @@
       <details><summary>Що прочитати, якщо записуєте зараз</summary>
         <blockquote lang="uk">Я, (ім'я), дозволяю створити копію мого голосу для додатка «Читець». Сьогодні надворі тихо, і ґанок аж блищить після дощу. Десь дзеленчить дзвоник, джміль гуде над яблунею. Дідусь усміхнувся й каже: «Ходімо, чай уже охолов!» А ти чуєш, як шумить річка за лісом? Їжак пирхнув, згорнувся клубком і зник у траві. Гей, зачекай, не поспішай так! Гаразд, ідемо разом, бо вже вечоріє.</blockquote>
         <p class="hint">Тиха кімната, телефон за долоню від губ, звичайний голос.</p></details></li>
+    <li id="exactStep" hidden><h3>Точна копія</h3>
+      <p>Звичайна копія бере від голосу лише тембр. Точна переймає ще й манеру говорити та вимову.</p>
+      <p class="hint" id="exactHint" role="status"></p>
+      <div class="pencil" id="exactPen" aria-hidden="true" hidden></div>
+      <p class="err" id="exactErr" role="alert" hidden></p>
+      <button class="btn" type="button" id="exact">Завантажити 2,8 ГБ і зробити</button>
+      <button class="link" type="button" id="exactDrop" hidden>Звільнити 2,8 ГБ у телефоні</button></li>
     <li id="tuneStep"><h3 id="tuneH">Калібрування</h3>
       <p>Читець скаже ту саму фразу двома способами, а ви виберете кращий. Це шість-вісім пар.</p>
       <p class="hint" id="tuned" hidden></p>

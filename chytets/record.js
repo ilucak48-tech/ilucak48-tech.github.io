@@ -118,6 +118,12 @@ export async function sample(t, { parts, clear }) {
   });
   return polish(y.subarray(0, o));
 }
+/** Для точної копії рушієві досить 20 секунд: довший зразок закінчуємо в паузі */
+export function brief(x) {
+  const most = 20 * RATE - 3000; if (x.length <= most) return x; let best = most, m = 1e9;
+  for (let p = most - 5 * RATE; p < most - 5 * HOP; p += HOP) { let q = 0; for (let i = p; i < p + 5 * HOP; i += 3) q += x[i] ** 2; if (q < m) { m = q; best = p + 3 * HOP; } }
+  return x.slice(0, best);
+}
 function polish(y) {
   const w = 2 * Math.PI * 70 / RATE, q = Math.sin(w) / Math.SQRT2, c = Math.cos(w), a0 = 1 + q, b0 = (1 + c) / 2 / a0, b1 = -(1 + c) / a0, a1 = -2 * c / a0, a2 = (1 - q) / a0; let x1 = 0, x2 = 0, y1 = 0, y2 = 0;   // гул нижче 70 Гц голосові не потрібен
   for (let i = 0; i < y.length; i++) { const v = y[i], z = b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = v; y2 = y1; y1 = z; y[i] = z; }
