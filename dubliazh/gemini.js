@@ -11,12 +11,12 @@ function reason(status, text) {
   let e = {}; try { e = JSON.parse(text).error || {}; } catch {}
   const msg = String(e.message || text.slice(0, 200)), why = JSON.stringify(e.details || '');
   const say = /API_KEY_INVALID|API key not valid|API key expired/i.test(why + msg) ? ['Google не приймає цей ключ. Скопіюйте його ще раз повністю.', 'key']
-    : /free tier|enable billing|billing/i.test(msg) && status !== 429 ? ['Google просить увімкнути оплату для цього ключа. Зробіть це в Google AI Studio або впишіть переклад самі.', 'pay']
+    : /free tier|enable billing|billing/i.test(msg) && status !== 429 ? ['Google просить увімкнути оплату для цього ключа. Зробіть це в Google AI Studio або впишіть текст самі.', 'pay']
     : /location is not supported/i.test(msg) ? ['Gemini не працює у вашій країні або через увімкнений VPN.', 'pay']
     : status === 401 || status === 403 ? ['Цей ключ не має доступу до Gemini. Створіть новий у Google AI Studio.', 'key']
     : status === 404 ? ['Google прибрав цю версію Gemini.', 'model']
     : status === 429 ? ['Ліміт Gemini на зараз вичерпано. Спробуйте за кілька хвилин або завтра.', 'limit']
-    : status === 413 ? ['Уривок завеликий для одного запиту. Виберіть коротший.', '']
+    : status === 413 ? ['Це завелике для одного запиту. Візьміть менший шматок.', '']
     : status >= 500 ? ['Gemini зараз перевантажений. Спробуйте за кілька хвилин.', 'busy']
     : ['Gemini не прийняв запит.', status === 400 ? 'form' : ''];
   const wait = +(/"retryDelay":\s*"(\d+)/.exec(why)?.[1] || 0);
@@ -44,11 +44,11 @@ async function newest(key) {                                   // якщо цю 
 }
 
 /** Один запит, відповідь за схемою. */
-async function generate(key, system, parts, schema, signal) {
+export async function generate(key, system, parts, schema, signal, { think = 'MEDIUM', look = 'MEDIA_RESOLUTION_MEDIUM' } = {}) {
   const body = {
     systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }],
     safetySettings: ['HARASSMENT', 'HATE_SPEECH', 'SEXUALLY_EXPLICIT', 'DANGEROUS_CONTENT'].map(c => ({ category: 'HARM_CATEGORY_' + c, threshold: 'BLOCK_ONLY_HIGH' })),
-    generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, mediaResolution: 'MEDIA_RESOLUTION_MEDIUM', thinkingConfig: { thinkingLevel: 'MEDIUM' } }
+    generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, mediaResolution: look, thinkingConfig: { thinkingLevel: think } }
   };
   for (let i = 0; ; i++) {
     let r;
@@ -59,7 +59,7 @@ async function generate(key, system, parts, schema, signal) {
       throw e;
     }
     const c = r.candidates?.[0], text = c?.content?.parts?.filter(p => !p.thought).map(p => p.text || '').join('') || '';
-    if (r.promptFeedback?.blockReason || /SAFETY|PROHIBITED|BLOCKLIST|RECITATION/.test(c?.finishReason || '') && !text) throw new Oops('Gemini відмовився обробляти цей уривок. Виберіть інший або впишіть переклад самі.', r.promptFeedback?.blockReason || c.finishReason, 'refused');
+    if (r.promptFeedback?.blockReason || /SAFETY|PROHIBITED|BLOCKLIST|RECITATION/.test(c?.finishReason || '') && !text) throw new Oops('Gemini відмовився це обробляти. Візьміть інший шматок або впишіть текст самі.', r.promptFeedback?.blockReason || c.finishReason, 'refused');
     try { return JSON.parse(text.slice(text.search(/[[{]/), Math.max(text.lastIndexOf('}'), text.lastIndexOf(']')) + 1)); }
     catch { if (i < 2) continue; throw new Oops('Gemini відповів незрозуміло. Спробуйте ще раз.', `${c?.finishReason || ''} ${text.slice(0, 160)}`); }
   }

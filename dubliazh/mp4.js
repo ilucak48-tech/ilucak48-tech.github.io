@@ -142,7 +142,7 @@ async function readFragments(file, tops, d, root, tracks, scale) {
   });
 }
 
-export async function openMp4(file) {
+export async function openMp4(file, onlySound) {
   const tops = await topBoxes(file), moov = tops.find(b => b.type === 'moov');
   if (!tops.some(b => /^(ftyp|moov|mdat|wide|free|skip)$/.test(b.type))) throw new Oops('Потрібне відео MP4 або MOV. Збережіть цей файл як MP4 і виберіть ще раз.');
   const cutOff = 'Файл неповний: схоже, відео завантажилося не до кінця. Завантажте його ще раз.';
@@ -153,11 +153,11 @@ export async function openMp4(file) {
   if (tracks.some(t => /^(encv|enca|drm[is])$/.test(t.codec))) throw new Oops('Це відео захищене від копіювання, тому опрацювати його не можна.');
   if (find(d, root, 'mvex')) await readFragments(file, tops, d, root, tracks, scale);
   const video = tracks.filter(t => t.kind === 'video' && t.n).sort((a, b) => b.n - a.n)[0], audio = tracks.find(t => t.kind === 'audio' && t.n);
-  if (!video) throw new Oops('У цьому файлі немає відео. Виберіть інший.');
+  if (!video && !onlySound) throw new Oops('У цьому файлі немає відео. Виберіть інший.');
   if (!audio) throw new Oops(tracks.some(t => t.pcm) ? 'Звук у цьому відео записано без стиснення. Збережіть відео як звичайний MP4 і виберіть ще раз.' : 'У цьому відео немає звуку, тож перекладати нічого.');
-  for (const t of [video, audio]) for (let i = 0; i < t.n; i++) if (t.at[i] + t.size[i] > file.size) throw new Oops(cutOff);
+  for (const t of [video, audio]) if (t) for (let i = 0; i < t.n; i++) if (t.at[i] + t.size[i] > file.size) throw new Oops(cutOff);
   const ft = tops.find(b => b.type === 'ftyp');
-  return { video, audio, scale, secs: Math.max(shown(video, scale), shown(audio, scale)) / scale, ftyp: ft ? new Uint8Array(await file.slice(ft.at, ft.at + ft.size).arrayBuffer()) : FTYP };
+  return { video, audio, scale, secs: Math.max(video ? shown(video, scale) : 0, shown(audio, scale)) / scale, ftyp: ft ? new Uint8Array(await file.slice(ft.at, ft.at + ft.size).arrayBuffer()) : FTYP };
 }
 
 /* ------------------------------------------------------------------ *

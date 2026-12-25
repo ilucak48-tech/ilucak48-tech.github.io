@@ -6,9 +6,11 @@ export const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
 /** Помилка, яку можна показати людині: text звичайними словами, more для подробиць, kind щоб знати, що робити далі. */
 export class Oops extends Error { constructor(text, more = '', kind = '') { super(text); this.more = more; this.kind = kind; } }
 
+/* Два додатки живуть на одному сайті, тож у кожного своя назва в пам'яті: <html data-app="…"> */
+const APP = globalThis.document?.documentElement.dataset.app || 'dub';
 export const store = {                                         // дрібні налаштування
-  get(k, or) { try { return JSON.parse(localStorage.getItem('dub.' + k)) ?? or; } catch { return or; } },
-  set(k, v) { try { v == null ? localStorage.removeItem('dub.' + k) : localStorage.setItem('dub.' + k, JSON.stringify(v)); } catch {} }
+  get(k, or) { try { return JSON.parse(localStorage.getItem(APP + '.' + k)) ?? or; } catch { return or; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(APP + '.' + k) : localStorage.setItem(APP + '.' + k, JSON.stringify(v)); } catch {} }
 };
 
 export const plural = (n, one, few, many) => { const d = n % 10, h = n % 100; return `${n} ${d === 1 && h !== 11 ? one : d > 1 && d < 5 && (h < 12 || h > 14) ? few : many}`; };
@@ -16,6 +18,7 @@ export const span = s => { s = Math.max(1, Math.round(s)); const h = Math.floor(
 export const stamp = s => { s = Math.max(0, s); const m = Math.floor(s / 60), h = Math.floor(m / 60), x = String(Math.floor(s % 60)).padStart(2, '0'); return h ? `${h}:${String(m % 60).padStart(2, '0')}:${x}` : `${m}:${x}`; };
 export const comma = (x, d = 1) => x.toFixed(d).replace('.', ',');
 export const percent = p => Math.round(p * 100) + ' %';
+export const portion = p => Math.round(clamp(p || 0, 0, 1) * 1000) / 10 + '%';   // для стилів: там між числом і % пробілу бути не може
 
 export function digest(s) {                                    // короткий відбиток рядка
   let a = 0xdeadbeef, b = 0x41c6ce57;
@@ -30,7 +33,7 @@ export const toFloat = x => { const o = new Float32Array(x.length); for (let i =
 /* Пам'ять телефона: репліки, голоси, готові записи й останнє відео, щоб нічого не пропало, коли додаток закриється */
 let base;
 const open = () => base ||= new Promise((yes, no) => {
-  const q = indexedDB.open('dubliazh', 1);
+  const q = indexedDB.open(APP === 'dub' ? 'dubliazh' : APP, 1);
   q.onupgradeneeded = () => { for (const n of ['projects', 'takes', 'files']) q.result.createObjectStore(n); };
   q.onsuccess = () => yes(q.result); q.onerror = () => no(q.error);
 });

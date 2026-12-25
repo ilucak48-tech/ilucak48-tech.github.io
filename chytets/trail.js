@@ -14,11 +14,13 @@ function beat() {
 /** onsick викликається, коли екран надовго завмирає: тоді роботу краще спинити, ніж вішати телефон */
 export function begin(job, onsick) { log = { job, when: Date.now(), steps: [], alive: 0, open: true }; sick = onsick || null; bad = []; beats = 0; clearInterval(timer); was = performance.now(); timer = setInterval(beat, TICK); }
 export function step(name) { if (!log) return; const s = log.steps.at(-1); if (s?.name === name) return; if (s) s.secs = now() - s.at; log.steps.push({ name, at: now(), secs: 0, lag: 0 }); return save(); }
+/** Подробиці останньої роботи рушія: з них видно, як швидко й чи справді він говорить */
+export function extra(text) { if (log) log.extra = text; }
 export function end(how) { if (!log) return; clearInterval(timer); const s = log.steps.at(-1); if (s) s.secs = now() - s.at; log.alive = now(); log.open = false; log.how = how; save(); const l = log; log = null; return l; }
 export const last = () => memory.get('files', 'trail');
 
 /** Журнал словами */
 export function tell(l) {
   const at = new Date(l.when).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }), many = l.steps.length > 12 ? [...l.steps.slice(0, 4), null, ...l.steps.slice(-7)] : l.steps, end = l.steps.at(-1);
-  return `${at}, ${l.job}: ` + many.map(s => s ? `${s.name} ${comma(l.open && s === end ? l.alive - s.at : s.secs)} с${s.lag > 300 ? ` (екран завмирав на ${comma(s.lag / 1000)} с)` : ''}` : '…').join(', ') + (l.open ? ', далі обірвалося.' : l.how ? `. ${l.how}` : '.');
+  return `${at}, ${l.job}: ` + many.map(s => s ? `${s.name} ${comma(l.open && s === end ? l.alive - s.at : s.secs)} с${s.lag > 300 ? ` (екран завмирав на ${comma(s.lag / 1000)} с)` : ''}` : '…').join(', ') + (l.open ? ', далі обірвалося.' : l.how ? `. ${l.how}` : '.') + (l.extra ? ` Рушій: ${l.extra}.` : '');
 }

@@ -8,8 +8,8 @@ const SHELF = 'zonos3-web-models-v6';
 
 const session = 'app-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
 let mod = null, booting = null, up = false, dead = '';
-/** Що вміє завантажений рушій: laci (звірятися з текстом), sounds (читати запис звуками), known (які ручки є) */
-export const can = { laci: false, sounds: false, known: new Set() }; const ids = new Map();
+/** Що вміє завантажений рушій: sounds (читати запис звуками), pauses (робити паузу в потрібному місці), known (які ручки є) */
+export const can = { sounds: false, pauses: false, known: new Set() }; const ids = new Map();
 export const isReady = () => up && !dead;
 
 /** Чи є тут узагалі доступ до відеочипа. Сам чип не чіпаємо: він потрібен лише для озвучення. */
@@ -68,7 +68,7 @@ export function load(onpart = () => {}) {
       mod.engine.onFatal(m => { dead = String(m) || 'зупинка'; for (const f of [...waiting]) f(); });
       mod.engine.onEncoderProgress(p => extra(p));
       await mod.engine.init(p => tell({ loaded: p.loaded, total: p.total, fetched: p.fetched }), { base: BASE });
-      const caps = await json('GET', '/v2/capabilities'); can.laci = !!caps.laci_languages?.includes('uk'); can.sounds = !!caps.phoneme_tokens;
+      const caps = await json('GET', '/v2/capabilities'); can.sounds = !!caps.phoneme_tokens; can.pauses = !!caps.pause_tokens;
       const doc = await json('GET', '/v2/controls').catch(() => null);
       can.known = new Set(Object.keys(doc?.directions || {}));
       try { localStorage.setItem('dub.engine', REV); } catch {}
@@ -106,9 +106,60 @@ export async function addVoice(name, sample) {
   return ids.get(key);
 }
 
-/** Готовий запит → звук (44,1 кГц, один канал) */
-export async function generate(body, signal) {
+/** Готовий запит → сирий звук (44,1 кГц, один канал) */
+async function generate(body, signal) {
   const r = await request('POST', '/v2/generate', body, signal), b = await guarded(r.arrayBuffer(), signal);
-  if (b.byteLength < 4000) throw new Oops('Рушій повернув порожній звук. Натисніть «Ще раз».');
+  if (b.byteLength < 4000) return new Float32Array(0);
   return new Float32Array(b);
+}
+
+/* ------------------------------------------------------------------ *
+ *  Що з цього вміє саме цей телефон. Відеочипи різні, тож перевіряємо на ділі:
+ *  якщо замість голосу виходить тиша, відступаємо на щабель і запам'ятовуємо, що спрацювало.
+ * ------------------------------------------------------------------ */
+const INNER = /^(delivery|mood|emotions|expressive|disfluency|mandarin_hidden|emphasis_nv_nodur)\./;   // ручки, що діють усередині моделі; решта змінює лише зразок
+const STEPS = [{}, { inner: false }, { inner: false, outer: false }, { inner: false, outer: false, cond: false }], FIT = REV.slice(0, 8) + '.2';
+let fit = { v: FIT, step: 0, sure: false, sounds: null };
+try { const f = JSON.parse(localStorage.getItem('dub.fit')); if (f?.v === FIT) fit = f; } catch {}
+const learn = o => { Object.assign(fit, o); try { localStorage.setItem('dub.fit', JSON.stringify(fit)); } catch {} };
+/** Чи діють на цьому телефоні настрої та чи варто пробувати запис звуками */
+export const skills = () => ({ moods: STEPS[fit.step].inner !== false, sounds: can.sounds && fit.sounds !== false });
+const able = k => ({ cond: STEPS[k].cond !== false, pick: doses => Object.fromEntries(Object.entries(doses).filter(([n]) => (!can.known.size || can.known.has(n)) && (INNER.test(n) ? STEPS[k].inner : STEPS[k].outer) !== false)) });
+
+const faults = []; try { new BroadcastChannel('zonos').onmessage = e => { faults.push(String(e.data).slice(0, 160)); if (faults.length > 3) faults.shift(); }; } catch {}   // на що скаржиться відеочип
+/** Прислухатися: чи це голос. voiced: скільки секунд справді звучить */
+export function hark(x) {
+  let peak = 0, broken = 0; for (let i = 0; i < x.length; i++) { const v = x[i]; if (v !== v) broken++; else if (v > peak) peak = v; else if (-v > peak) peak = -v; }
+  const h = RATE / 100, lim = Math.max(peak * .03, 1e-3), on = []; for (let i = 0; i + h <= x.length; i += h) { let m = 0; for (let j = i; j < i + h; j += 3) { const a = Math.abs(x[j]); if (a > m) m = a; } on.push(m > lim); }
+  return { secs: x.length / RATE, peak, broken, on, voiced: on.filter(Boolean).length / 100 };
+}
+/* Одне-два слова модель сама вимовляє погано: її вчили на реченнях. Тому додаємо паузу й ще одне речення, а потім відрізаємо його. */
+const TAIL = '\ue004 Так воно й було того дня.';
+function snip(x, on) {
+  let a = on.indexOf(true), heard = 0, hush = 0; for (let i = a; i >= 0 && i < on.length; i++) { if (on[i]) { heard++; hush = 0; } else if (++hush >= 30 && heard >= 9) return x.slice(0, (i - hush + 9) * RATE / 100); }
+  return null;
+}
+/** Скільки кадрів дозволити: удвічі довше, ніж звучав би текст, щоб невдала спроба не тривала вічно */
+export const budget = text => Math.round(15 * Math.min(60, Math.max(6, (text.match(/\p{L}/gu) || []).length / 6.4 + 3)));
+/** Текст → звук. build складає запит: ({ text, few, sounds, seed, pick, cond }) → тіло. Повертає лише те, що справді звучить. */
+export async function speak({ text, build, sounds = false, seed = 1, signal }) {
+  const letters = (text.match(/\p{L}/gu) || []).length, few = text.trim().split(/\s+/).length <= 2 && !/[.!?…]\s*\p{L}/u.test(text), need = Math.max(.15, .35 * letters / 14), most = 2.5 + letters / 7.4, log = []; let spare = null;
+  const go = async (k, s, shift, tail = few && can.pauses, voice = true) => {
+    const t0 = performance.now(), body = build({ ...able(k), text: tail ? text + TAIL : text, few, sounds: s, seed: seed + shift }); if (!voice) for (const f of ['speaker_embedding_id', 'speaker_cfg_scale', 'controls', 'steer_hold']) delete body[f];
+    const x = await generate(body, signal), h = hark(x);
+    log.push(`${voice ? k : 'без зразка'}${s ? 'з' : ''}${tail ? 'к' : ''}: ${h.secs.toFixed(1)} с, чути ${h.voiced.toFixed(1)}, пік ${h.peak.toFixed(3)}${h.broken ? ', зіпсовано' : ''}, робота ${((performance.now() - t0) / 1000).toFixed(0)} с`);
+    if (h.broken || h.peak < .004 || h.voiced < need) return null;
+    const y = tail ? snip(x, h.on) : x; if (!y) { spare ||= x; return null; } if (y.length / RATE > most) { if (!spare || y.length < spare.length) spare = y; return null; } return y;
+  };
+  const s = sounds && !few && skills().sounds, last = () => { speak.log = log.join('; '); }; let x;
+  try {
+    if (x = await go(fit.step, s, 0)) { if (!fit.sure || (s && !fit.sounds)) learn({ sure: true, ...(s && { sounds: true }) }); return x; }
+    if (s && (x = await go(fit.step, false, 0))) { if (fit.sounds === null) learn({ sure: true, sounds: false }); return x; }
+    if (!fit.sure && !spare) for (let k = fit.step + 1; k < STEPS.length; k++) if (x = await go(k, false, 0)) { learn({ step: k, sure: true }); return x; }
+    if (x = await go(fit.step, s && fit.sounds === true, 1000)) return x;
+    if (few && can.pauses && (x = await go(fit.step, false, 2000, false))) return x;
+  } finally { last(); }
+  if (spare) return spare;
+  let alive = false; if (!fit.sure) try { alive = !!await go(3, false, 0, false, false); } catch (e) { if (e.name === 'AbortError') throw e; } last();   // чи говорить рушій узагалі, без нашого зразка
+  throw new Oops(alive ? 'Рушій працює, але з цього зразка голос не виходить. Виберіть у відео інше місце.' : 'Рушій повернув тишу.', [...log, ...faults].join('; '), 'silent');
 }

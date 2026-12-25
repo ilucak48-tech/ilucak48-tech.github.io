@@ -1,5 +1,5 @@
 // Дубляж: екран і весь шлях від відео до готового файлу
-import { $, Oops, clamp, comma, digest, memory, pause, percent, plural, span, stamp, store, toFloat, toInt16 } from './util.js';
+import { $, Oops, clamp, comma, digest, memory, pause, percent, plural, portion, span, stamp, store, toFloat, toInt16 } from './util.js';
 import { openMp4, buildMp4, FTYP } from './mp4.js';
 import { Original, makeEncoder, settle } from './audio.js';
 import { recognise, shorten, tidy, ended, MOODS, HOWS } from './gemini.js';
@@ -450,7 +450,7 @@ async function tighten(list) {
  * ------------------------------------------------------------------ */
 function bar(text, part, more) {
   const busy = !!S.busy, act = $('act'), g = $('barGauge');
-  if (busy) { if (text !== undefined) { $('barText').textContent = text; g.hidden = part == null; g.firstElementChild.style.width = percent(part || 0); } act.textContent = 'Спинити'; act.onclick = () => S.busy?.abort(new DOMException('', 'AbortError')); act.className = 'btn'; }
+  if (busy) { if (text !== undefined) { $('barText').textContent = text; g.hidden = part == null; g.firstElementChild.style.width = portion(part); } act.textContent = 'Спинити'; act.onclick = () => S.busy?.abort(new DOMException('', 'AbortError')); act.className = 'btn'; }
   else {
     const list = todo(), secs = list.reduce((s, l) => s + (l.end - l.start), 0) * S.pace * (S.manner === 'close' ? 2 : 1); g.hidden = true; act.className = 'btn main';
     const ready = S.lines.some(take), fresh = S.result?.sig === state(); $('doneT').textContent = fresh ? 'Відео готове' : 'Попередня версія відео';
@@ -502,7 +502,7 @@ function trial() {                                             // проба: о
 /* ------------------------------------------------------------------ *
  *  Рушій у налаштуваннях
  * ------------------------------------------------------------------ */
-function gauge(p, had) { $('engineBar').hidden = false; $('engineBar').firstElementChild.style.width = percent(p.loaded / p.total); $('engine').textContent = p.loaded >= p.total * .999 ? 'Готую…' : had ? percent(p.loaded / p.total) : `${mb(p.loaded)} з ${mb(p.total)}`; }
+function gauge(p, had) { $('engineBar').hidden = false; $('engineBar').firstElementChild.style.width = portion(p.loaded / p.total); $('engine').textContent = p.loaded >= p.total * .999 ? 'Готую…' : had ? percent(p.loaded / p.total) : `${mb(p.loaded)} з ${mb(p.total)}`; }
 async function engineRow() {
   const ok = voice.isReady(), had = await voice.saved(); $('engineBar').hidden = true; $('engine').disabled = ok || had; $('engine').textContent = ok || had ? 'Завантажено' : 'Завантажити, 1 ГБ';
   $('engineHint').textContent = ok || had ? 'Голос створює сам телефон.' : 'Один раз, краще через Wi-Fi. Далі голос створює сам телефон.'; $('engineHint').className = 'hint full';

@@ -1,6 +1,6 @@
 // Тримає додаток у телефоні, щоб він відкривався без інтернету, і приймає знімки й текст через «Поділитися» з інших програм.
 // Рушій голосу (1 ГБ) зберігає сам себе, сюди він не потрапляє.
-const VERSION = 'e1d1efcc14';
+const VERSION = 'a6a7a95cd6';
 const FILES = ["index.html", "about.html", "style.css", "app.js", "say.js", "tone.js", "scene.js", "record.js", "util.js", "dsp.js", "dsp-client.js", "dsp-worker.js", "audio.js", "mp4.js", "trail.js", "gemini.js", "motor.js", "fonts/literata.woff", "fonts/literata-italic.woff", "fonts/mplus-400.woff", "fonts/mplus-500.woff", "fonts/mplus-700.woff", "icons/icon.svg", "icons/icon-192.png", "engine/engine.js", "engine/worker.js", "engine/codec-worker.js", "manifest.webmanifest"];
 const SHELF = 'chytets-' + VERSION, INBOX = 'chytets-shared';
 
