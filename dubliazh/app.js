@@ -24,7 +24,7 @@ function paint() {
   for (const id of ['laneA', 'laneB']) {
     const c = $(id), w = c.clientWidth, h = c.clientHeight, k = devicePixelRatio || 1, dub = id === 'laneB'; if (!w) continue;
     if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); }
-    const g = c.getContext('2d'), n = Math.floor((w + 2) / 5), x = view.head === null ? null : view.head / view.total * w;
+    const g = c.getContext('2d', { willReadFrequently: true }), n = Math.floor((w + 2) / 5), x = view.head === null ? null : view.head / view.total * w;
     g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h);
     for (let i = 0; i < n; i++) {
       const t0 = i / n * view.total, t1 = (i + 1) / n * view.total, tall = Math.max(3, h * level(dub ? view.b : view.a, t0, t1));
@@ -40,6 +40,9 @@ function lane() {                                              // нижня д�
   view.b = v; paint();
 }
 new ResizeObserver(paint).observe($('laneA'));
+/* Малюємо без відеочипа: він зайнятий рушієм голосу й може скинути картинку. Якщо смужки все ж зникли, малюємо знову. */
+for (const id of ['laneA', 'laneB']) $(id).addEventListener('contextrestored', paint);
+addEventListener('pageshow', paint); document.addEventListener('visibilitychange', () => document.hidden || paint());
 (function tick() { const v = $('video'); if (!v.paused && S.file) { view.head = v.currentTime; paint(); mark(); } requestAnimationFrame(tick); })();
 $('video').addEventListener('seeked', () => { if (S.file) { view.head = $('video').currentTime; paint(); mark(); } });
 for (const id of ['laneA', 'laneB']) $(id).onclick = e => { if (S.file) $('video').currentTime = e.offsetX / $(id).clientWidth * view.total; };
