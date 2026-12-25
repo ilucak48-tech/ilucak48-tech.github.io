@@ -23,7 +23,7 @@
 <section id="write">
   <header class="top"><h1>Читець</h1><button class="link" type="button" data-go="voice" id="toVoice">Голос</button></header>
   <div class="pencil" aria-hidden="true"></div>
-  <p class="lead" id="lead">Читає вголос ваш текст або знімок екрана. Голос один, а стиль змінюється залежно від сцени.</p>
+  <p class="lead" id="lead">Читає вголос ваш текст або знімок екрана голосом, який ви виберете. Стиль змінюється залежно від сцени.</p>
   <textarea class="sheet" id="text" lang="uk" aria-label="Текст, який прочитати" placeholder="Вставте текст або дайте знімок"></textarea>
   <ul class="shots" id="shots" hidden></ul>
   <div class="trio">
@@ -31,6 +31,7 @@
     <span><input class="away" type="file" id="doc" accept=".txt,.srt,.vtt,.docx,.pdf,text/plain,application/pdf" aria-label="Файл із текстом"><label class="btn" for="doc">Файл</label></span>
     <button class="btn" type="button" id="paste">Вставити</button>
   </div>
+  <div class="row" id="whoRow" hidden><label for="who">Голос</label><select id="who"></select></div>
   <div class="row"><span id="styleL">Стиль</span>
     <fieldset class="seg" id="style" aria-labelledby="styleL">
       <label><input class="away" type="radio" name="style" value="scene" checked><span>За сценою</span></label>
@@ -41,7 +42,7 @@
   <p class="err" id="writeErr" role="alert" hidden></p>
   <button class="btn main" type="button" id="go">Читати</button>
   <p class="hint" id="broke" hidden></p>
-  <p class="legal"><button class="link" type="button" id="install" hidden>Встановити на телефон</button><a href="about.html">Про додаток</a><span class="hint">Версія 2</span></p>
+  <p class="legal"><button class="link" type="button" id="install" hidden>Встановити на телефон</button><a href="about.html">Про додаток</a><span class="hint">Версія 3</span></p>
   <details id="trail" hidden><summary>Журнал останньої роботи</summary><p class="hint" id="trailText"></p></details>
 </section>
 
@@ -60,10 +61,12 @@
     <li id="motorStep"><h3>Рушій</h3>
       <p class="hint" id="motorHint"></p>
       <button class="btn" type="button" id="motor">Завантажити, 1 ГБ</button></li>
-    <li id="sampleStep"><h3>Зразок голосу</h3>
-      <p id="have" hidden><span id="haveText"></span> <button class="link" type="button" id="forget">Видалити голос</button></p>
-      <p>Відео або запис, де говорить лише ця людина. Досить 20–30 секунд, краще без музики.</p>
-      <div class="duo"><span><input class="away" type="file" id="recFile" accept="audio/*,video/*" aria-label="Вибрати відео чи запис голосу"><label class="btn" for="recFile">Вибрати відео чи запис</label></span>
+    <li id="sampleStep"><h3 id="sampleH">Зразок голосу</h3>
+      <div class="voices" id="voices" role="radiogroup" aria-labelledby="sampleH" hidden></div>
+      <p class="note" id="haveNote" role="status" hidden></p>
+      <p class="err" id="haveErr" role="alert" hidden></p>
+      <p><b id="addMore" hidden>Додати ще один. </b>Відео, запис або голосове повідомлення, де говорить лише ця людина. Досить 20–30 секунд, краще без музики.</p>
+      <div class="duo"><span><input class="away" type="file" id="recFile" accept="audio/*,video/*,application/ogg" aria-label="Вибрати відео чи запис голосу"><label class="btn" for="recFile">Вибрати відео чи запис</label></span>
         <button class="btn" type="button" id="rec">Записати зараз</button></div>
       <div class="meter" id="meter" hidden><i></i></div>
       <div id="cut" hidden>
@@ -83,7 +86,7 @@
       <details><summary>Що прочитати, якщо записуєте зараз</summary>
         <blockquote lang="uk">Я, (ім'я), дозволяю створити копію мого голосу для додатка «Читець». Сьогодні надворі тихо, і ґанок аж блищить після дощу. Десь дзеленчить дзвоник, джміль гуде над яблунею. Дідусь усміхнувся й каже: «Ходімо, чай уже охолов!» А ти чуєш, як шумить річка за лісом? Їжак пирхнув, згорнувся клубком і зник у траві. Гей, зачекай, не поспішай так! Гаразд, ідемо разом, бо вже вечоріє.</blockquote>
         <p class="hint">Тиха кімната, телефон за долоню від губ, звичайний голос.</p></details></li>
-    <li id="tuneStep"><h3>Калібрування</h3>
+    <li id="tuneStep"><h3 id="tuneH">Калібрування</h3>
       <p>Читець скаже ту саму фразу двома способами, а ви виберете кращий. Це шість-вісім пар.</p>
       <p class="hint" id="tuned" hidden></p>
       <button class="btn main" type="button" id="tune">Почати</button>

@@ -52,6 +52,46 @@ function spectra({ L, R, C }, from, count) {
   return { mr, mi, side, count };
 }
 
+/* Чи справді голос стоїть посередині стерео, як у фільмах. У відео з телефона два мікрофони чують його з невеликою різницею:
+   там віднімати краї не можна, бо зникають самі літери. 1 так, 0 ні. Дивимося на найгучніші місця, де голос перекриває тло. */
+function centred(s, rate, t0, t1) {
+  const k0 = Math.round(250 / rate * N), k1 = Math.round(4000 / rate * N), ratio = [];
+  for (let t = t0; t < t1; t++) {
+    const o = t * H, m = new Float64Array(k1 - k0), d = new Float64Array(k1 - k0); let top = 0;
+    for (let k = k0; k < k1; k++) { m[k - k0] = s.mr[o + k] ** 2 + s.mi[o + k] ** 2; d[k - k0] = s.side[o + k] ** 2; top = Math.max(top, m[k - k0] + d[k - k0]); }
+    let a = 0, b = 0; for (let i = 0; i < m.length; i++) if (m[i] + d[i] > top * .03) { a += m[i]; b += d[i]; } if (top > 1e-3) ratio.push([a + b, b / (a + b)]);
+  }
+  if (!ratio.length) return 1; ratio.sort((a, b) => b[0] - a[0]); const v = ratio.slice(0, Math.max(3, ratio.length >> 1)).map(x => x[1]).sort((a, b) => a - b);
+  return clamp((.24 - v[v.length >> 1]) / .1, 0, 1);
+}
+/* Те саме для всього запису: list відрізки, де говорять. -1: обидва канали однакові */
+export function seat(src, rate, list) {
+  let same = true; for (let i = 0; i < src.L.length && same; i += 97) same = Math.abs(src.L[i] - src.R[i]) < 1e-5; if (same) return -1;
+  const v = []; for (const [a, b] of [...list].sort((x, y) => y[1] - y[0] - (x[1] - x[0])).slice(0, 6)) { const n = Math.min(130, Math.floor((b - a) / HOP)); if (n > 8) v.push(centred(spectra(src, a, n), rate, 0, n)); }
+  return v.length ? v.sort((a, b) => a - b)[v.length >> 1] : 1;
+}
+/* Приглушити рівний шум у записі голосу (вентилятор, вулиця, шипіння), не чіпаючи слів: щонайбільше на 12 дБ, без порожніх місць.
+   talk(i): чи говорять у відліку i */
+export function calm(x, rate, talk) {
+  const count = Math.ceil(x.length / HOP) + 1, re = new Float64Array(N), im = new Float64Array(N), P = new Float32Array(count * H), spec = new Float32Array(count * H * 2);
+  for (let t = 0; t < count; t++) {
+    const at = t * HOP - N / 2, o = t * H; for (let i = 0; i < N; i++) { const p = at + i; re[i] = p >= 0 && p < x.length ? x[p] * WIN[i] : 0; im[i] = 0; }
+    fft.run(re, im); for (let k = 0; k < H; k++) { spec[(o + k) * 2] = re[k]; spec[(o + k) * 2 + 1] = im[k]; P[o + k] = re[k] * re[k] + im[k] * im[k]; }
+  }
+  const still = []; for (let t = 1; t < count - 1; t++) if (!talk(t * HOP) && !talk(t * HOP - N / 3) && !talk(t * HOP + N / 3)) still.push(t);
+  const noise = new Float64Array(H), pick = still.length >= 12 ? still : null, col = new Float32Array(pick ? pick.length : count);
+  for (let k = 0; k < H; k++) { for (let i = 0; i < col.length; i++) col[i] = P[(pick ? pick[i] : i) * H + k]; col.sort(); noise[k] = pick ? 1.45 * col[col.length >> 1] : 2.2 * col[Math.floor(col.length * .08)]; }
+  const N2 = noise.map((_, k) => { let q = 0, c = 0; for (let j = Math.max(0, k - 3); j <= Math.min(H - 1, k + 3); j++) { q += noise[j]; c++; } return q / c + 1e-12; });
+  const out = new Float32Array(x.length), prev = new Float64Array(H).fill(1), g = new Float64Array(H);
+  for (let t = 0; t < count; t++) {
+    const o = t * H, next = Math.min(count - 1, t + 1) * H;
+    for (let k = 0; k < H; k++) { const now = Math.max(0, Math.max(P[o + k], .5 * P[next + k]) / N2[k] - 1), snr = .9 * prev[k] + .1 * now, w = Math.max(snr, .6 * now); g[k] = Math.max(.25, (w / (1 + w)) ** .8); prev[k] = g[k] * g[k] * P[o + k] / N2[k]; }
+    re.fill(0); im.fill(0); for (let k = 0; k < H; k++) { const v = (g[Math.max(0, k - 1)] + 2 * g[k] + g[Math.min(H - 1, k + 1)]) / 4; re[k] = spec[(o + k) * 2] * v; im[k] = spec[(o + k) * 2 + 1] * v; if (k && k < N / 2) { re[N - k] = re[k]; im[N - k] = -im[k]; } }
+    fft.run(re, im, true); for (let i = 0, p = t * HOP - N / 2; i < N; i++, p++) if (p >= 0 && p < out.length) out[p] += re[i] * WIN[i] / 2;
+  }
+  return out;
+}
+
 /* Голос на проміжку [from, to): окремо для видалення з доріжки (cut) і чистіший для зразка (clean).
    busy: де ще хтось говорить (у відліках). З решти кадрів довкола дізнаємося, як звучить тло. */
 export function voice(src, rate, from, to, busy = []) {
@@ -59,8 +99,8 @@ export function voice(src, rate, from, to, busy = []) {
   const count = Math.ceil((b - a) / HOP) + 1, s = spectra(src, a, count), pad = Math.round(.12 * rate);
   const talk = new Uint8Array(count), list = [...busy, [from, to]];
   for (let t = 0; t < count; t++) { const p = a + t * HOP; for (const [x, y] of list) if (p > x - pad && p < y + pad) { talk[t] = 1; break; } }
-  const mid = new Float32Array(count * H);
-  for (let i = 0; i < mid.length; i++) mid[i] = Math.max(0, Math.hypot(s.mr[i], s.mi[i]) - s.side[i]);
+  const mid = new Float32Array(count * H), trust = src.C ? 1 : centred(s, rate, Math.max(0, Math.floor((from - a) / HOP)), Math.min(count, Math.ceil((to - a) / HOP)));
+  for (let i = 0; i < mid.length; i++) mid[i] = Math.max(0, Math.hypot(s.mr[i], s.mi[i]) - trust * s.side[i]);
 
   // тло посередині: середній рівень кожної частоти до й після, ближче важить більше
   const before = new Float64Array(H), after = new Float64Array(H); let wb = 0, wa = 0;
@@ -190,14 +230,18 @@ export function resample(x, from, to) {
 }
 
 /* ---------- готова репліка ---------- */
-export function trim(x, rate) {                                // прибрати тишу з країв
+/* Прибрати тишу з країв. Спершу знаходимо впевнений голос, а тоді розширюємося на тихі звуки довкола: слово може
+   починатися з ледь чутного «с» чи закінчуватися на «т» після крихітної паузи, і відрізати їх не можна. */
+export function trim(x, rate, lead = .03, tail = .07) {
   const h = Math.round(.01 * rate), n = Math.floor(x.length / h), e = new Float32Array(n); let top = 0;
   for (let i = 0; i < n; i++) { let s = 0; for (let j = i * h; j < (i + 1) * h; j++) s += x[j] * x[j]; e[i] = Math.sqrt(s / h); if (e[i] > top) top = e[i]; }
   if (top < 1e-4) return x.subarray(0, 0);
-  const lim = Math.max(top * .02, 6e-4); let a = 0, b = n - 1;
+  const lim = Math.max(top * .02, 6e-4), faint = Math.min(lim, Math.max(top * .003, 2.2 * Float32Array.from(e).sort()[Math.floor(n * .04)], 2e-4)); let a = 0, b = n - 1;
   while (a < n && !(e[a] > lim && e[Math.min(n - 1, a + 1)] > lim)) a++;
   while (b > a && !(e[b] > lim && e[Math.max(0, b - 1)] > lim)) b--;
-  const out = x.slice(Math.max(0, a - 2) * h, Math.min(x.length, (b + 4) * h)), f = Math.min(out.length >> 1, Math.round(.008 * rate)), g = Math.min(out.length >> 1, Math.round(.02 * rate));
+  const grow = (i, d, most, gap) => { let last = i; for (let k = 1, hole = 0; k <= most; k++) { const j = i + d * k; if (j < 0 || j >= n) break; if (e[j] > faint) { last = j; hole = 0; } else if (++hole > gap) break; } return last; };
+  a = grow(a, -1, 25, 4); b = grow(b, 1, 45, 11);
+  const out = x.slice(Math.max(0, Math.round(a * h - lead * rate)), Math.min(x.length, Math.round((b + 1) * h + tail * rate))), f = Math.min(out.length >> 1, Math.round(.008 * rate)), g = Math.min(out.length >> 1, Math.round(.02 * rate));
   for (let i = 0; i < f; i++) out[i] *= i / f;
   for (let i = 0; i < g; i++) out[out.length - 1 - i] *= i / g;
   return out;

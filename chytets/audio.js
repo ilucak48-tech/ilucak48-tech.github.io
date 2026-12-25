@@ -2,17 +2,30 @@
 import { Oops, pause } from './util.js';
 import { buildMp4, editLen, sound, trackOf, box, full, join, words, Window } from './mp4.js';
 
+/* Скільки насправді звучить один кадр. Телефони й месенджери записують тривалість кадрів нерівно (22, 25, 21 мс…), хоч самі кадри однакові.
+   Тому беремо середнє й шукаємо найближчий справжній розмір: стільки-то відліків на такій-то частоті. */
+const SIZES = [960, 1024, 1152, 1536, 1920, 2048].flatMap(n => [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000].map(r => n / r));
+export function frameOf(dur, scale) {
+  const mid = Float64Array.from(dur).sort()[dur.length >> 1] || 1; let sum = 0, n = 0; for (const d of dur) if (d < mid * 3) { sum += d; n++; }
+  const mean = sum / n / scale, near = SIZES.reduce((a, b) => Math.abs(b - mean) < Math.abs(a - mean) ? b : a); return Math.abs(near / mean - 1) < .012 ? near : mean || 1024 / 44100;
+}
+const DRIFT = .045;                                            // на стільки звук може розійтися з картинкою непомітно
+
 export class Original {
-  constructor(mp4) {
-    const t = this.t = mp4.audio, st = this.starts = new Float64Array(t.n + 1), often = new Map(); this.scale = mp4.scale; this.rate = t.scale === 44100 ? 44100 : 48000;
-    for (let i = 0; i < t.n; i++) { st[i + 1] = st[i] + t.dur[i]; often.set(t.dur[i], (often.get(t.dur[i]) || 0) + 1); }
-    this.frame = [...often].sort((a, b) => b[1] - a[1])[0][0] / t.scale;             // скільки звучить один кадр
-    // Запис з екрана чи камери може мати пропуски: ділимо доріжку на відрізки, де кадри йдуть щільно
+  /** flow: потрібен лише сам звук, без прив'язки до картинки, тож читаємо кадри поспіль */
+  constructor(mp4, flow) {
+    const t = this.t = mp4.audio, st = this.starts = new Float64Array(t.n + 1); this.scale = mp4.scale; this.rate = t.scale === 44100 ? 44100 : 48000;
+    for (let i = 0; i < t.n; i++) st[i + 1] = st[i] + t.dur[i];
+    const f = this.frame = frameOf(t.dur, t.scale);
+    // Запис з екрана чи камери може мати пропуски: ділимо доріжку на відрізки, де кадри йдуть щільно.
+    // Кожен стик чути, тому ділимо лише там, де час справді зсунувся, а не здригнувся на кілька кадрів.
+    const late = (i, r) => st[i] / t.scale - r.at - (i - r.i0) * f, moved = (i, r) => { const w = []; for (let k = i; k < Math.min(t.n, i + 33); k++) w.push(late(k, r)); return Math.abs(w.sort((a, b) => a - b)[w.length >> 1]) > DRIFT; };
     this.runs = [{ i0: 0, at: 0 }];
-    for (let i = 1, r = this.runs[0]; i < t.n; i++) if (Math.abs(st[i] / t.scale - r.at - (i - r.i0) * this.frame) > .012) this.runs.push(r = { i0: i, at: st[i] / t.scale });
-    this.runs.forEach((r, k) => { const next = this.runs[k + 1]; r.i1 = next ? next.i0 : t.n; r.end = Math.min(next ? next.at : Infinity, r.at + (r.i1 - r.i0) * this.frame); });
+    if (!flow) for (let i = 1, r = this.runs[0]; i < t.n; i++) if (Math.abs(late(i, r)) > DRIFT && moved(i, r)) this.runs.push(r = { i0: i, at: st[i] / t.scale });
+    this.runs.forEach((r, k) => { const next = this.runs[k + 1]; r.i1 = next ? next.i0 : t.n; r.end = Math.min(next ? next.at : Infinity, r.at + (r.i1 - r.i0) * f); });
     this.parts = []; let p = 0;                                // де на шкалі відео лежить який шматок доріжки
-    for (const e of t.edits.length ? t.edits : [{ len: 0, from: 0 }]) { const len = editLen(t, e, mp4.scale) / mp4.scale; if (e.from >= 0) this.parts.push({ at: p, len, from: e.from / t.scale }); p += len; }
+    if (flow) this.parts.push({ at: 0, len: p = t.n * f, from: 0 });
+    else for (const e of t.edits.length ? t.edits : [{ len: 0, from: 0 }]) { const len = editLen(t, e, mp4.scale) / mp4.scale; if (e.from >= 0) this.parts.push({ at: p, len, from: e.from / t.scale }); p += len; }
     this.secs = p;
   }
 
@@ -53,6 +66,8 @@ export class Original {
         C ||= new Float32Array(n); const [l, rr, c, , sl, sr] = ch;
         for (let i = 0, q = skip, o = to; i < len; i++, q++, o++) { C[o] = .5 * c[q]; L[o] = .7 * l[q] + .5 * sl[q] + C[o]; R[o] = .7 * rr[q] + .5 * sr[q] + C[o]; }
       } else { const l = ch[0], q = ch[1] || l; L.set(l.subarray(skip, skip + len), to); R.set(q.subarray(skip, skip + len), to); }
+      const soft = Math.min(len >> 1, Math.round(.006 * r)), ends = [a > t0 + 1e-6, b < t1 - 1e-6];       // край відрізка посеред звуку: плавно, без клацання
+      for (const x of [L, R, C]) if (x) for (let i = 0; i < soft; i++) { if (ends[0]) x[to + i] *= i / soft; if (ends[1]) x[to + len - 1 - i] *= i / soft; }
     }
     return C ? { L, R, C } : { L, R };
   }

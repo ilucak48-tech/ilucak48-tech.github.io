@@ -1,7 +1,7 @@
 {
   "name": "Читець",
   "short_name": "Читець",
-  "description": "Читає вголос текст, фото й знімки екрана одним голосом",
+  "description": "Читає вголос текст, фото й знімки екрана голосом, який ви виберете",
   "lang": "uk",
   "id": "/chytets/",
   "start_url": "./",
@@ -15,5 +15,5 @@
     { "src": "icons/mask-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
     { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
   ],
-  "share_target": { "action": "./share", "method": "POST", "enctype": "multipart/form-data", "params": { "title": "title", "text": "text", "url": "url", "files": [{ "name": "files", "accept": ["image/*", "text/plain", ".txt", ".srt", ".docx", "application/pdf"] }] } }
+  "share_target": { "action": "./share", "method": "POST", "enctype": "multipart/form-data", "params": { "title": "title", "text": "text", "url": "url", "files": [{ "name": "files", "accept": ["image/*", "audio/*", "video/*", "text/plain", ".txt", ".srt", ".docx", "application/pdf"] }] } }
 }

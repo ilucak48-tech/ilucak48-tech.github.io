@@ -1,4 +1,4 @@
-// Читець: текст, фото або знімок екрана → фрази з ремарками → один відкалібрований голос
+// Читець: текст, фото або знімок екрана → фрази з ремарками → вибраний і відкалібрований голос
 import { $, Oops, clamp, comma, digest, memory, pause, percent, plural, portion, stamp, store, toFloat, toInt16 } from './util.js';
 import * as motor from './motor.js';
 import * as trail from './trail.js';
@@ -11,7 +11,7 @@ import * as record from './record.js';
 import { makeEncoder, settle } from './audio.js';
 import { buildMp4 } from './mp4.js';
 
-const R = motor.RATE, S = { mode: 'write', lines: [], pics: [], at: 0, voice: null, play: null, paused: false, title: '', pace: 2 };
+const R = motor.RATE, S = { mode: 'write', lines: [], pics: [], at: 0, voices: [], voice: null, play: null, paused: false, title: '', pace: 2 };
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const el = (tag, set = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(set)) if (k === 'data') Object.assign(e.dataset, v); else if (k.startsWith('aria') || k === 'lang' || k === 'role') e.setAttribute(k, v); else e[k] = v; e.append(...kids.filter(x => x != null)); return e; };
 const pen = (id, p) => $(id).style.setProperty('--p', portion(p));
@@ -36,7 +36,7 @@ function journal(l) { if (!l) return; $('trail').hidden = false; $('trailText').
  * ------------------------------------------------------------------ */
 const SCREENS = ['write', 'score', 'voice', 'tuning'];
 function show(mode, back) {
-  const deep = history.state?.depth || 0; if (!back && mode === 'write' && deep) return history.go(-deep); if (mode === S.mode && !back) return; if (S.mode === 'tuning' && mode !== 'tuning') T.stop?.(); if (S.mode === 'voice' && mode !== 'voice') stopRec();
+  const deep = history.state?.depth || 0; if (!back && mode === 'write' && deep) return history.go(-deep); if (mode === S.mode && !back) return; if (S.mode === 'tuning' && mode !== 'tuning') T.stop?.(); if (S.mode === 'voice' && mode !== 'voice') { stopRec(); hush(); }
   if (mode !== 'score') halt();
   S.mode = mode; $('main').dataset.mode = mode; for (const s of SCREENS) $(s).hidden = s !== mode; $('bar').hidden = mode !== 'score';
   if (!back) history.pushState({ mode, depth: deep + 1 }, '');
@@ -47,13 +47,13 @@ addEventListener('popstate', e => { const m = e.state?.mode || 'write'; show(m =
 for (const b of document.querySelectorAll('[data-go]')) b.onclick = () => show(b.dataset.go);
 
 function refresh() {
-  const v = S.voice, scene = style() === 'scene', pics = S.pics.length > 0, need = scene || pics;
-  $('lead').hidden = !!v; $('toVoice').textContent = v ? `Голос: ${v.name}` : 'Голос';
+  const v = S.voice, many = S.voices.length > 1, scene = style() === 'scene', pics = S.pics.length > 0, need = scene || pics;
+  $('lead').hidden = !!v; $('toVoice').textContent = many ? 'Голоси' : v ? `Голос: ${v.name}` : 'Голос'; $('whoRow').hidden = !many; roster();
   $('styleHint').textContent = scene ? 'Gemini підкаже, де сердито, а де пошепки. Для цього текст прочитає Google.' : pics ? 'Без ремарок. Знімок усе одно розпізнає Google.' : 'Без ремарок. Текст лишається в телефоні.';
   $('keyRow').hidden = S.mode === 'write' && !$('writeErr').dataset.key && !(need && !key());
   $('go').textContent = v ? 'Читати' : 'Спершу голос';
   $('tune').disabled = !v || !!T.on; $('tune').textContent = v?.tuned ? 'Відкалібрувати знову' : 'Почати'; $('tune').classList.toggle('main', !v?.tuned); $('toText').hidden = !v?.tuned; $('tuned').hidden = !v?.tuned; $('tuned').textContent = v?.tuned ? `Зараз: ${about(v.cal)}.` : '';
-  $('have').hidden = !v; if (v) $('haveText').textContent = `Збережено голос: ${v.name}, ${Math.round(v.sample.length / R)} с.`;
+  $('tuneH').textContent = many ? `Калібрування: ${v.name}` : 'Калібрування';
 }
 const style = () => document.querySelector('input[name=style]:checked').value;
 
@@ -68,8 +68,9 @@ function shots() {
   $('shots').hidden = !S.pics.length;
   $('shots').replaceChildren(...S.pics.map(p => el('li', {}, p.url ? el('img', { src: p.url, alt: p.name }) : el('span', { textContent: p.name.slice(-22) }), el('button', { type: 'button', textContent: 'Зняти', onclick: () => { S.pics.splice(S.pics.indexOf(p), 1); if (p.url) URL.revokeObjectURL(p.url); shots(); } })))); refresh();
 }
+const spoken = f => /^(audio|video)\/|^application\/ogg/.test(f.type) || /\.(og[ga]|opus|m4a|aac|mp3|wav|amr|mp4|mov|3gp)$/i.test(f.name);
 async function take(files) {
-  fine('writeErr');
+  fine('writeErr'); const talk = files.find(spoken); if (talk) { show('voice'); return hearFile(talk); }   // запис голосу: це новий зразок, а не текст
   for (const f of files) try {
     const got = await open(f); if (got.text != null) { if (!/[\p{L}\p{N}]/u.test(got.text)) throw new Oops('У цьому файлі немає тексту.'); $('text').value = [$('text').value.trim(), got.text].filter(Boolean).join('\n\n'); draft(); }
     else S.pics.push({ name: f.name || 'знімок', url: /^image\//.test(got.pics[0].mimeType) ? URL.createObjectURL(f) : '', parts: got.pics });
@@ -144,19 +145,20 @@ function ready(l) {                                            // дочекат
  *  Голос: одна черга до рушія, найближча до читця фраза перша
  * ------------------------------------------------------------------ */
 const takes = new Map(), want = new Map(); let making = false, heavy = 0;
-const voiceKey = () => S.voice.key ||= digest(S.voice.sample.filter((_, i) => i % 997 === 0).join());
-const sign = (o, cal) => digest([o.say, o.mood, o.how, o.seed, JSON.stringify(cal), voiceKey()].join('|'));
+const voiceKey = v => v.key ||= digest(v.sample.filter((_, i) => i % 997 === 0).join());
+const sign = (o, cal, v) => voiceKey(v) + '.' + digest([o.say, o.mood, o.how, o.seed, JSON.stringify(cal)].join('|'));   // за першою частиною видно, чий це запис
 async function wake() {
   if (motor.isReady()) return; trail.step('рушій'); const had = await motor.saved(); let last = 0;
   await motor.load(p => { if (performance.now() - last < 200 && p.loaded < p.total) return; last = performance.now(); const t = p.loaded >= p.total * .999 ? 'Готую голос' : `${had ? 'Відкриваю рушій' : 'Завантажую рушій'}: ${mb(p.loaded)} з ${mb(p.total)}`; S.loading?.(t, p.loaded / p.total); });
 }
-async function make(o, cal) {                                  // звук однієї фрази: 44,1 кГц, рівної гучності
-  const sig = sign(o, cal); if (takes.has(sig)) return takes.get(sig);
+async function make(o, cal, v, signal) {                       // звук однієї фрази голосом v: 44,1 кГц, рівної гучності
+  const sig = sign(o, cal, v); if (takes.has(sig)) return takes.get(sig);
   const old = await memory.get('takes', sig); if (old?.pcm) { takes.set(sig, old.pcm); return old.pcm; }
-  await wake(); S.loading?.('', 1); const id = await motor.addVoice(S.voice.name, toFloat(S.voice.sample)); let x;
-  const t = performance.now(); try { x = await dsp.trim(await motor.speak({ text: o.say, seed: o.seed, sounds: cal.sounds, build: a => plan({ ...a, id, mood: o.mood, how: o.how, cal }) }), R); } finally { trail.extra(motor.speak.log); }
+  await wake(); S.loading?.('', 1); signal?.throwIfAborted(); const id = await motor.addVoice(v.name, toFloat(v.sample)); let x;
+  const t = performance.now(); try { x = await dsp.trim(await motor.speak({ text: o.say, seed: o.seed, sounds: cal.sounds, signal, build: a => plan({ ...a, id, mood: o.mood, how: o.how, cal }) }), R, .06, .13); } finally { trail.extra(motor.speak.log); }
   S.pace = S.pace * .6 + .4 * clamp((performance.now() - t) / 1000 / Math.max(.3, x.length / R), .1, 30);
-  const g = 10 ** (clamp(-18 + (LEVEL[o.how] || 0) - loud(x, R), -24, 24) / 20); for (let i = 0; i < x.length; i++) { const v = x[i] * g, a = Math.abs(v); x[i] = a > .8 ? Math.sign(v) * (.8 + .18 * Math.tanh((a - .8) / .18)) : v; }
+  const g = 10 ** (clamp(-18 + (LEVEL[o.how] || 0) - loud(x, R), -24, 24) / 20); for (let i = 0; i < x.length; i++) { const y = x[i] * g, a = Math.abs(y); x[i] = a > .8 ? Math.sign(y) * (.8 + .18 * Math.tanh((a - .8) / .18)) : y; }
+  if (!S.voices.includes(v)) throw new DOMException('', 'AbortError');   // голос тим часом видалили
   const pcm = toInt16(x); takes.set(sig, pcm); while (takes.size > 60) takes.delete(takes.keys().next().value);
   memory.put('takes', sig, { pcm, when: Date.now() }); if ((heavy += pcm.length * 2) > 2e7) { heavy = 0; sweep(); } return pcm;
 }
@@ -165,14 +167,14 @@ async function sweep() {                                       // не біль�
 }
 const far = l => { const d = l.i - S.at; return d < 0 ? 1e6 - d : d; };
 function voiced(l) {
-  const sig = l.ready ? sign(l, S.voice.cal) : ''; if (l.job && (!sig || !l.jobSig || l.jobSig === sig)) return l.job;
+  const sig = l.ready ? sign(l, S.voice.cal, S.voice) : ''; if (l.job && (!sig || !l.jobSig || l.jobSig === sig)) return l.job;
   l.jobSig = sig; l.trouble = ''; l.job = new Promise((yes, no) => want.set(l, { yes, no })); l.job.catch(() => {}); spin(); return l.job;
 }
 async function spin() {
   if (making) return; making = true;
   while (want.size) {
     const l = [...want.keys()].sort((a, b) => far(a) - far(b))[0], { yes, no } = want.get(l); want.delete(l); if (S.lines[l.i] !== l) { no(new DOMException('', 'AbortError')); continue; }
-    try { await ready(l); l.jobSig = sign(l, S.voice.cal); trail.step(`фраза ${l.i + 1}`); const pcm = await make(l, S.voice.cal); l.secs = pcm.length / R; yes(pcm); await pause(60); } catch (e) { l.job = null; if (e.name !== 'AbortError') { l.trouble = e.message; ink(l); } no(e); if (['dead', 'gpu'].includes(e.kind)) { for (const [, w] of want) w.no(e); want.clear(); } }
+    try { await ready(l); const v = S.voice; if (!v) throw new DOMException('', 'AbortError'); l.jobSig = sign(l, v.cal, v); trail.step(`фраза ${l.i + 1}`); const pcm = await make(l, v.cal, v); l.secs = pcm.length / R; yes(pcm); await pause(60); } catch (e) { l.job = null; if (e.name !== 'AbortError') { l.trouble = e.message; ink(l); } no(e); if (['dead', 'gpu'].includes(e.kind)) { for (const [, w] of want) w.no(e); want.clear(); } }
   }
   making = false;
 }
@@ -189,9 +191,11 @@ function deck() {
   const on = !!S.play, n = S.lines.length, l = S.lines[S.at]; $('play').textContent = on ? S.paused ? 'Далі' : 'Пауза' : S.over ? 'Ще раз' : 'Читати'; $('prev').disabled = !n || S.at === 0; $('next').disabled = !n || S.at >= n - 1; $('play').disabled = !n && !S.wait; $('fix').disabled = $('save').disabled = !n || !!S.saving; if (n && !S.saving) state(`Фраза ${S.at + 1} з ${n}`);
   if (navigator.mediaSession) navigator.mediaSession.playbackState = on && !S.paused ? 'playing' : 'paused';
 }
+/* Динамік і навушники засинають, коли тихо, і перше слово ковтають, поки прокидаються. Тому після перерви спершу йде третина секунди ледь помітного шуму. */
+let heardAt = -9;
 function sound(pcm, me, secs = 0) {
-  const b = ctx.createBuffer(1, pcm.length + Math.round(secs * R), R); b.copyToChannel(toFloat(pcm), 0);
-  return new Promise(yes => { if (S.play !== me) return yes(); node = ctx.createBufferSource(); node.buffer = b; node.connect(ctx.destination); quiet = yes; node.onended = yes; node.start(); });
+  const wake = ctx.currentTime - heardAt > 1.5 ? Math.round(.32 * R) : 0, b = ctx.createBuffer(1, wake + pcm.length + Math.round(secs * R), R), d = b.getChannelData(0); for (let i = 0; i < wake; i++) d[i] = (Math.random() - .5) * 6e-5; d.set(toFloat(pcm), wake);
+  return new Promise(yes => { if (S.play !== me) return yes(); const n = node = ctx.createBufferSource(); n.buffer = b; n.connect(ctx.destination); quiet = yes; n.onended = () => { heardAt = ctx.currentTime; yes(); }; n.start(); });
 }
 function halt() { S.play = null; S.paused = false; if (node) { node.onended = null; try { node.stop(); } catch {} node = null; } quiet?.(); quiet = null; }
 /* Звук без дотику дозволено не завжди: тоді чекаємо, доки людина натисне «Далі» */
@@ -259,7 +263,48 @@ async function give(f) {                                       // «Поділи
 }
 
 /* ------------------------------------------------------------------ *
- *  Голос: рушій, запис, згода
+ *  Голоси в пам'яті телефона: у кожного свій зразок і своє калібрування
+ * ------------------------------------------------------------------ */
+const keepVoice = v => memory.put('files', v.id, v), choose = v => { S.voice = v || null; store.set('who', v?.id); };
+async function muster() {
+  const old = await memory.get('files', 'voice');               // до «Версії 3» голос був один
+  if (old?.sample) { const id = 'voice:' + (old.when || 1); await keepVoice({ ...old, id }); if ((await memory.get('files', id))?.sample) await memory.drop('files', 'voice'); }
+  const keys = (await memory.keys('files')).filter(k => /^voice:/.test(k)); S.voices = (await Promise.all(keys.map(k => memory.get('files', k)))).filter(v => v?.sample).sort((a, b) => a.when - b.when);
+  choose(S.voices.find(v => v.id === store.get('who')) || S.voices.at(-1));
+}
+let drawn = '';
+function roster() {
+  const list = S.voices, now = JSON.stringify(list.map(v => [v.id, v.name, !!v.tuned])); $('voices').hidden = $('addMore').hidden = !list.length; $('sampleH').textContent = list.length > 1 ? 'Голоси' : 'Зразок голосу';
+  if (now !== drawn) {
+    drawn = now; $('who').replaceChildren(...list.map(v => el('option', { value: v.id, textContent: v.name })));
+    $('voices').replaceChildren(...list.map(v => el('div', { className: 'voice' },
+      el('label', {}, el('input', { type: 'radio', name: 'voice', value: v.id, className: 'away', onchange: () => { choose(v); refresh(); } }), el('b', { textContent: v.name }), el('small', { textContent: v.cut ? `Зразок ${Math.round(v.sample.length / R)} с, ${v.tuned ? 'відкалібровано' : 'ще без калібрування'}` : 'Зразок зі старої версії. Видаліть його й візьміть голос ще раз.' })),
+      el('div', {}, el('button', { type: 'button', className: 'link', textContent: 'Послухати', onclick: e => audition(v, e.target) }), el('button', { type: 'button', className: 'link', textContent: 'Видалити', onclick: () => dropVoice(v) })))));
+  }
+  for (const i of $('voices').querySelectorAll('input')) i.checked = i.value === S.voice?.id; $('who').value = S.voice?.id || '';
+}
+$('who').onchange = () => { choose(S.voices.find(v => v.id === $('who').value)); refresh(); };
+/* Проба: кожен голос каже ту саму фразу, щоб їх можна було порівняти */
+let trying = null;
+function hush() { if (!trying) return; const t = trying; trying = null; t.stop.abort(); halt(); t.b.textContent = 'Послухати'; $('haveNote').hidden = true; }
+async function audition(v, b) {
+  const again = trying?.v === v; hush(); halt(); fine('haveErr'); if (again) return; ctx ||= new AudioContext(); ctx.resume(); if (rec) stopRec();
+  const me = trying = { v, b, stop: new AbortController() }, t0 = Date.now(), say = t => { if (trying === me) { $('haveNote').hidden = false; $('haveNote').textContent = t; } }; b.textContent = 'Спинити';
+  let how = v.name, load = 'Готую голос', tick = setInterval(() => say(load || `Готую фразу: ${Math.round((Date.now() - t0) / 1000)} с`), 500); say(load); S.loading = t => { load = t; };
+  try {
+    if (!motor.isReady() && !await motor.saved()) throw new Oops('Спершу завантажте рушій, це пункт 1.'); if (trying !== me) return; trail.begin('проба голосу');
+    const pcm = await awake(() => make({ say: LINES[0].text, mood: 'neutral', how: 'normal', seed: 1 }, v.cal, v, me.stop.signal)); if (trying !== me) return; clearInterval(tick); say(`«${bare(LINES[0].text)}»`); S.play = me; await sound(pcm, me); if (S.play === me) S.play = null;
+  } catch (e) { how = e.message; if (trying === me) oops('haveErr', e); }
+  finally { clearInterval(tick); if (trying === me) { trying = null; b.textContent = 'Послухати'; $('haveNote').hidden = true; } journal(trail.end(how)); }
+}
+async function dropVoice(v) {
+  if (!confirm(`Видалити голос «${v.name}» і все, що ним озвучено?`)) return; hush(); halt(); fine('haveErr'); const mine = k => k.startsWith(voiceKey(v) + '.') || !k.includes('.');
+  S.voices.splice(S.voices.indexOf(v), 1); if (S.voice === v) choose(S.voices.at(-1)); if (!S.voice) S.lines = []; refresh();
+  for (const k of [...takes.keys()]) if (mine(k)) takes.delete(k); await memory.drop('files', v.id); for (const k of await memory.keys('takes')) if (mine(k)) memory.drop('takes', k);
+}
+
+/* ------------------------------------------------------------------ *
+ *  Новий голос: рушій, запис, згода
  * ------------------------------------------------------------------ */
 async function motorRow(err) {
   const bad = motor.glance(), had = await motor.saved(); $('motor').hidden = had || motor.isReady() || !!bad; $('motor').disabled = false; $('motor').textContent = 'Завантажити, 1 ГБ'; pen('motorPen', had ? 1 : .5);
@@ -294,23 +339,29 @@ $('rec').onclick = async () => {
   try { rec = await record.mic(); const t0 = Date.now(); $('meter').hidden = false; $('rec').textContent = 'Стоп'; timer = setInterval(() => { const s = (Date.now() - t0) / 1000; $('meter').firstElementChild.style.width = portion(Math.sqrt(rec.level()) * 1.1); $('rec').textContent = `Стоп, ${Math.floor(s)} с`; if (s > 90) $('rec').click(); }, 90); } catch (e) { note(e.message, true); }
   $('rec').disabled = false;
 };
-$('recFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; stopRec(); halt(); forgetFresh(); note('Відкриваю файл'); await pause(30); try { await awake(async () => heard(await record.source(f))); } catch (x) { if (!(x instanceof Oops)) console.error(x); note(x instanceof Oops ? x.message : 'Не вдалося прочитати цей файл. Скопіюйте його в пам\'ять телефона й виберіть ще раз.', true); } };
+$('recFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) hearFile(f); };
+async function hearFile(f) {
+  stopRec(); hush(); halt(); forgetFresh(); note('Відкриваю файл'); $('recNote').scrollIntoView({ block: 'nearest' }); await pause(30);
+  try { await awake(async () => heard(await record.source(f))); } catch (x) { if (!(x instanceof Oops)) console.error(x); note(x instanceof Oops ? x.message : 'Не вдалося прочитати цей файл. Скопіюйте його в пам\'ять телефона й виберіть ще раз.', true); }
+}
 $('recPlay').onclick = async () => {
-  if (!fresh) return; if (S.play) return halt(); ctx ||= new AudioContext(); ctx.resume(); const me = S.play = {}, b = $('recPlay'); b.textContent = 'Чищу звук'; const x = toInt16(await made()); if (S.play === me) { b.textContent = 'Спинити'; await sound(x, me); } if (S.play === me) S.play = null; b.textContent = 'Послухати зразок';
+  if (!fresh) return; hush(); if (S.play) return halt(); ctx ||= new AudioContext(); ctx.resume(); const me = S.play = {}, b = $('recPlay'); b.textContent = 'Чищу звук'; const x = toInt16(await made()); if (S.play === me) { b.textContent = 'Спинити'; await sound(x, me); } if (S.play === me) S.play = null; b.textContent = 'Послухати зразок';
 };
 $('consent').onchange = () => fine('recErr');
 $('recSave').onclick = async () => {
   if (!fresh) return; if (!$('consent').checked) return oops('recErr', new Oops('Без згоди цієї людини копіювати голос не можна.'));
-  halt(); $('recSave').disabled = true; try { const v = S.voice = { name: $('name').value.trim() || 'Без імені', sample: toInt16(await made()), cal: { ...START }, tuned: false, when: Date.now() }; await memory.put('files', 'voice', v); navigator.storage?.persist?.().catch(() => {}); forgetFresh(); note(''); $('consent').checked = false; refresh(); $('tuneStep').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' }); } catch (e) { oops('recErr', e); } $('recSave').disabled = false;
+  hush(); halt(); $('recSave').disabled = true; try {
+    const base = $('name').value.trim() || `Голос ${S.voices.length + 1}`, when = Date.now(); let name = base; for (let k = 2; S.voices.some(v => v.name === name); k++) name = `${base} ${k}`;
+    const v = { id: 'voice:' + when, name, cut: 3, sample: toInt16(await made()), cal: { ...(S.voice?.tuned ? S.voice.cal : START) }, tuned: false, when };   // починаємо з того, що вже підібрано на цьому телефоні
+    await keepVoice(v); if (!(await memory.get('files', v.id))?.sample) throw new Oops('Телефон не зберіг голос: замало вільного місця. Звільніть пам\'ять і спробуйте ще раз.'); S.voices.push(v); choose(v); $('name').value = ''; navigator.storage?.persist?.().catch(() => {}); forgetFresh(); note(''); $('consent').checked = false; refresh(); $('tuneStep').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' }); } catch (e) { oops('recErr', e); } $('recSave').disabled = false;
 };
-$('forget').onclick = async () => { if (!confirm(`Видалити голос «${S.voice.name}» і все, що ним озвучено?`)) return; S.voice = null; S.lines = []; takes.clear(); memory.drop('files', 'voice'); for (const k of await memory.keys('takes')) memory.drop('takes', k); refresh(); };
 
 /* ------------------------------------------------------------------ *
  *  Калібрування
  * ------------------------------------------------------------------ */
 const T = { on: false };
 $('tune').onclick = async () => {
-  const v = S.voice; if (!v || T.on) return; T.on = true; show('tuning'); fine('tuneErr'); ctx ||= new AudioContext(); ctx.resume(); let cal = v.tuned ? { ...v.cal } : { ...START }, live = true, last = ''; const quit = new Promise(r => { T.stop = () => { live = false; halt(); r('quit'); }; });
+  const v = S.voice; if (!v || T.on) return; hush(); T.on = true; show('tuning'); fine('tuneErr'); ctx ||= new AudioContext(); ctx.resume(); let cal = { ...START, ...v.cal }, live = true, last = ''; const quit = new Promise(r => { T.halt = new AbortController(); T.stop = () => { live = false; T.halt.abort(); halt(); r('quit'); }; });
   const side = { A: { b: $('hearA'), t: $('takeA') }, B: { b: $('hearB'), t: $('takeB') } }, off = on => { for (const s of Object.values(side)) { s.b.disabled = s.t.disabled = on; } $('takeSame').disabled = on; }, word = (s, t) => { side[s].b.lastElementChild.textContent = t; };
   trail.begin('калібрування'); off(true); $('tuneAgain').hidden = true; word('A', ''); word('B', ''); $('tuneLine').textContent = ''; $('tuneState').textContent = 'Готую голос'; pen('tunePen', 0); S.loading = (t, p) => { if (t) { $('tuneState').textContent = t; pen('tunePen', p); } }; let how = '';
   const play = async (s, pcm) => { halt(); const me = S.play = {}; for (const o of Object.values(side)) o.b.removeAttribute('data-now'); side[s].b.dataset.now = ''; await sound(pcm, me); side[s].b.removeAttribute('data-now'); if (S.play === me) S.play = null; };
@@ -318,29 +369,29 @@ $('tune').onclick = async () => {
     await awake(async () => {
       await wake(); const list = order(motor.skills()); let total = list.length;
       /* Поки рушій працює, лічимо секунди: видно, що він не завис */
-      const make1 = async (o, c, s) => { const t0 = Date.now(), tick = setInterval(() => { if (live) word(s, `готую… ${Math.round((Date.now() - t0) / 1000)} с`); }, 1000); word(s, 'готую…'); try { return await Promise.race([make(o, c), quit]); } catch (e) { if (e.kind !== 'silent') throw e; why = e; return null; } finally { clearInterval(tick); } }; let why = null;
+      const make1 = async (o, c, s) => { const t0 = Date.now(), tick = setInterval(() => { if (live) word(s, `готую… ${Math.round((Date.now() - t0) / 1000)} с`); }, 1000); word(s, 'готую…'); try { return await Promise.race([make(o, c, v, T.halt.signal), quit]); } catch (e) { if (e.kind !== 'silent') throw e; why = e; return null; } finally { clearInterval(tick); } }; let why = null;
       for (let k = 0; list.length && live; k++) {
         const p = pair(list.shift(), cal), swap = Math.random() < .5, [A, B] = swap ? [p.b, p.a] : [p.a, p.b], l = LINES[p.line], o = { say: l.text, mood: l.mood || 'neutral', how: 'normal', seed: 1 }; if (JSON.stringify(A) === JSON.stringify(B) || (p.needs && !motor.skills()[p.needs])) { total--; k--; continue; }
         off(true); $('tuneLine').textContent = '«' + bare(l.text) + '»'; $('tuneState').textContent = `Пара ${k + 1} з ${Math.max(total, k + 1)}${last ? `. Минулого разу ви вибрали: ${last}.` : ''}`; pen('tunePen', k / total); word('B', ''); trail.step(`пара ${k + 1}`);
         const a = await make1(o, A, 'A'); if (!live) return; if (a) { word('A', 'торкніться, щоб послухати'); side.A.b.disabled = false; side.A.b.onclick = () => play('A', a); play('A', a); } else word('A', 'не вийшло');
         const b = await make1(o, B, 'B'); if (!live) return; if (!a && !b) throw why;
         const twins = a && b && a.length === b.length && a.every((v, i) => i % 97 || v === b[i]);
-        if (!a || !b || twins || (p.needs && !motor.skills()[p.needs])) { cal = { ...(a ? b ? p.a : A : B) }; if (!motor.skills().sounds) cal.sounds = false; last = ''; total--; k--; v.cal = cal; await memory.put('files', 'voice', v); continue; }   // один зі способів на цьому телефоні не працює або нічого не змінює: лишаємо той, що працює
+        if (!a || !b || twins || (p.needs && !motor.skills()[p.needs])) { cal = { ...(a ? b ? p.a : A : B) }; if (!motor.skills().sounds) cal.sounds = false; last = ''; total--; k--; v.cal = cal; await keepVoice(v); continue; }   // один зі способів на цьому телефоні не працює або нічого не змінює: лишаємо той, що працює
         word('B', 'торкніться, щоб послухати'); side.B.b.onclick = () => play('B', b); let open = true;
         const pick = new Promise(r => { $('takeA').onclick = () => r('A'); $('takeB').onclick = () => r('B'); $('takeSame').onclick = () => r('same'); }); off(false);
         (async () => { while (open && live && S.play) await pause(60); await pause(250); if (open && live && !S.play) play('B', b); })();   // перший дозвучав: другий вмикається сам
         const said = await Promise.race([pick, quit]); open = false; if (!live) return; halt();
         const won = said === 'same' ? p.a : said === 'A' ? A : B, first = won === p.a; cal = p.from && said === 'same' ? { ...cal } : { ...won }; last = said === 'same' ? '' : p.words[first ? 0 : 1]; if (first && p.miss) { list.unshift(p.miss); total++; }
-        v.cal = cal; await memory.put('files', 'voice', v);
+        v.cal = cal; await keepVoice(v);
       }
-      if (live) { v.cal = cal; v.tuned = true; await memory.put('files', 'voice', v); how = about(cal); }
+      if (live) { v.cal = cal; v.tuned = true; await keepVoice(v); how = about(cal); }
     });
     if (live) { T.on = false; T.stop = null; await leave(); $('tuneStep').scrollIntoView({ block: 'center' }); }
   } catch (e) { how = e.message; if (live) { off(true); $('tuneState').textContent = ''; word('A', ''); word('B', ''); $('tuneAgain').hidden = false; oops('tuneErr', e); } }
   finally { journal(trail.end(how)); T.on = false; for (const s of Object.values(side)) s.b.removeAttribute('data-now'); refresh(); }
 };
 $('tuneAgain').onclick = () => { if (motor.isReady()) $('tune').onclick(); else location.reload(); };
-$('enough').onclick = async () => { const v = S.voice; if (v) { v.tuned = true; await memory.put('files', 'voice', v); } leave(); };
+$('enough').onclick = async () => { const v = S.voice; if (v) { v.tuned = true; await keepVoice(v); } leave(); };
 
 /* ---- запуск ---- */
 { const s = document.querySelector(`input[name=style][value=${store.get('style', 'scene')}]`); if (s) s.checked = true; }
@@ -352,12 +403,12 @@ if ('serviceWorker' in navigator && isSecureContext) {
 history.replaceState({ mode: 'write', depth: 0 }, '', location.href);
 motor.onextra(() => {}); motorRow(); trail.last().then(l => { if (!l) return; journal(l); if (l.open) { $('broke').textContent = `Минулого разу роботу обірвало. ${trail.tell(l)}`; $('broke').hidden = false; } });
 S.booted = (async () => {
-  S.voice = await memory.get('files', 'voice') || null; refresh();
+  await muster(); refresh();
   const shared = new URLSearchParams(location.search).has('shared'); if (!shared) { const t = await memory.get('files', 'draft'); if (t && !$('text').value) $('text').value = t; return; }
   history.replaceState({ mode: 'write', depth: 0 }, '', location.pathname);     // прийшло через «Поділитися»: читаємо одразу
   try {
     const c = await caches.open('chytets-shared'), list = await c.keys(), files = []; let text = '';
     for (const k of list) { const r = await c.match(k), b = await r.blob(), n = decodeURIComponent(r.headers.get('x-name') || ''); if (k.url.endsWith('/text')) text = await b.text(); else files.push(new File([b], n, { type: b.type })); await c.delete(k); }
-    $('text').value = clean(text); await take(files); if ((text || S.pics.length) && S.voice) begin();
+    $('text').value = clean(text); await take(files); if (S.mode === 'write' && (text || S.pics.length) && S.voice) begin();
   } catch (e) { oops('writeErr', e); }
 })();

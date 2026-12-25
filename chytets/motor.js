@@ -119,8 +119,8 @@ async function generate(body, signal) {
  * ------------------------------------------------------------------ */
 const INNER = /^(delivery|mood|emotions|expressive|disfluency|mandarin_hidden|emphasis_nv_nodur)\./;   // ручки, що діють усередині моделі; решта змінює лише зразок
 const STEPS = [{}, { inner: false }, { inner: false, outer: false }, { inner: false, outer: false, cond: false }], FIT = REV.slice(0, 8) + '.2';
-let fit = { v: FIT, step: 0, sure: false, sounds: null };
-try { const f = JSON.parse(localStorage.getItem('dub.fit')); if (f?.v === FIT) fit = f; } catch {}
+let fit = { v: FIT, step: 0, sure: false, sounds: null, rest: null };
+try { const f = JSON.parse(localStorage.getItem('dub.fit')); if (f?.v === FIT) fit = { ...fit, ...f }; } catch {}
 const learn = o => { Object.assign(fit, o); try { localStorage.setItem('dub.fit', JSON.stringify(fit)); } catch {} };
 /** Чи діють на цьому телефоні настрої та чи варто пробувати запис звуками */
 export const skills = () => ({ moods: STEPS[fit.step].inner !== false, sounds: can.sounds && fit.sounds !== false });
@@ -135,28 +135,33 @@ export function hark(x) {
 }
 /* Одне-два слова модель сама вимовляє погано: її вчили на реченнях. Тому додаємо паузу й ще одне речення, а потім відрізаємо його. */
 const TAIL = '\ue004 Так воно й було того дня.';
-function snip(x, on) {
-  let a = on.indexOf(true), heard = 0, hush = 0; for (let i = a; i >= 0 && i < on.length; i++) { if (on[i]) { heard++; hush = 0; } else if (++hush >= 30 && heard >= 9) return x.slice(0, (i - hush + 9) * RATE / 100); }
+function snip(x, on) {                                         // ріжемо посеред паузи, щоб слово встигло затихнути
+  let heard = 0, hush = 0; for (let i = on.indexOf(true); i >= 0 && i < on.length; i++) { if (on[i]) { heard++; hush = 0; } else if (++hush >= 30 && heard >= 9) { let z = i; while (z < on.length && !on[z]) z++; const a = i - hush + 1; return x.slice(0, (a + Math.min(35, Math.round((z - a) * .6))) * RATE / 100); } }
   return null;
 }
+/* Модель інколи замовкає, ще не договоривши останнього звука: тоді запис обривається на гучному місці. Просимо її помовчати після фрази. */
+const REST = '\ue003', torn = (x, peak) => { let m = 0; for (let i = Math.max(0, x.length - .045 * RATE | 0); i < x.length; i++) m = Math.max(m, Math.abs(x[i])); return m > peak * .06; };
 /** Скільки кадрів дозволити: удвічі довше, ніж звучав би текст, щоб невдала спроба не тривала вічно */
 export const budget = text => Math.round(15 * Math.min(60, Math.max(6, (text.match(/\p{L}/gu) || []).length / 6.4 + 3)));
 /** Текст → звук. build складає запит: ({ text, few, sounds, seed, pick, cond }) → тіло. Повертає лише те, що справді звучить. */
 export async function speak({ text, build, sounds = false, seed = 1, signal }) {
   const letters = (text.match(/\p{L}/gu) || []).length, few = text.trim().split(/\s+/).length <= 2 && !/[.!?…]\s*\p{L}/u.test(text), need = Math.max(.15, .35 * letters / 14), most = 2.5 + letters / 7.4, log = []; let spare = null;
-  const go = async (k, s, shift, tail = few && can.pauses, voice = true) => {
-    const t0 = performance.now(), body = build({ ...able(k), text: tail ? text + TAIL : text, few, sounds: s, seed: seed + shift }); if (!voice) for (const f of ['speaker_embedding_id', 'speaker_cfg_scale', 'controls', 'steer_hold']) delete body[f];
+  const go = async (k, s, shift, tail = few && can.pauses, voice = true, rest = can.pauses && fit.rest === true) => {
+    const t0 = performance.now(), body = build({ ...able(k), text: tail ? text + TAIL : rest ? text + REST : text, few, sounds: s, seed: seed + shift }); if (!voice) for (const f of ['speaker_embedding_id', 'speaker_cfg_scale', 'controls', 'steer_hold']) delete body[f];
     const x = await generate(body, signal), h = hark(x);
-    log.push(`${voice ? k : 'без зразка'}${s ? 'з' : ''}${tail ? 'к' : ''}: ${h.secs.toFixed(1)} с, чути ${h.voiced.toFixed(1)}, пік ${h.peak.toFixed(3)}${h.broken ? ', зіпсовано' : ''}, робота ${((performance.now() - t0) / 1000).toFixed(0)} с`);
+    const cut = !tail && torn(x, h.peak); log.push(`${voice ? k : 'без зразка'}${s ? 'з' : ''}${tail ? 'к' : rest ? 'п' : ''}: ${h.secs.toFixed(1)} с, чути ${h.voiced.toFixed(1)}, пік ${h.peak.toFixed(3)}${h.broken ? ', зіпсовано' : ''}${cut ? ', обірвано' : ''}, робота ${((performance.now() - t0) / 1000).toFixed(0)} с`);
     if (h.broken || h.peak < .004 || h.voiced < need) return null;
-    const y = tail ? snip(x, h.on) : x; if (!y) { spare ||= x; return null; } if (y.length / RATE > most) { if (!spare || y.length < spare.length) spare = y; return null; } return y;
+    if (cut && !rest && voice && can.pauses && fit.rest === null) {                     // перша обірвана фраза: пробуємо з паузою в кінці й запам'ятовуємо, чи допомогло
+      const z = await go(k, s, shift, false, true, true).catch(e => { if (e.kind || e.name === 'AbortError') throw e; return null; }); learn({ rest: !!z && !z.torn }); if (z) return z;
+    }
+    const y = tail ? snip(x, h.on) : x; if (y && cut) y.torn = true; if (!y) { spare ||= x; return null; } if (y.length / RATE > most) { if (!spare || y.length < spare.length) spare = y; return null; } return y;
   };
   const s = sounds && !few && skills().sounds, last = () => { speak.log = log.join('; '); }; let x;
   try {
     if (x = await go(fit.step, s, 0)) { if (!fit.sure || (s && !fit.sounds)) learn({ sure: true, ...(s && { sounds: true }) }); return x; }
     if (s && (x = await go(fit.step, false, 0))) { if (fit.sounds === null) learn({ sure: true, sounds: false }); return x; }
     if (!fit.sure && !spare) for (let k = fit.step + 1; k < STEPS.length; k++) if (x = await go(k, false, 0)) { learn({ step: k, sure: true }); return x; }
-    if (x = await go(fit.step, s && fit.sounds === true, 1000)) return x;
+    if (x = await go(fit.step, s && fit.sounds === true, 1000, undefined, true, false)) return x;
     if (few && can.pauses && (x = await go(fit.step, false, 2000, false))) return x;
   } finally { last(); }
   if (spare) return spare;

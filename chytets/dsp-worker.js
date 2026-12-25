@@ -13,7 +13,9 @@ const jobs = {
     for (let i = 0; i < rest.length; i++) { const p = from + i; rest[i] = (src.L[p] + src.R[p]) / 2 - v.cut[i]; }
     return { ...v, loud: D.loud(v.clean, rate), under: D.loud(rest, rate) };
   },
-  trim: (x, rate) => D.trim(x, rate),
+  seat: (src, rate, list) => D.seat(src, rate, list),
+  calm: (x, rate, list) => D.calm(x, rate, i => list.some(([a, b]) => i >= a && i < b)),
+  trim: (x, rate, lead, tail) => D.trim(x, rate, lead, tail),
   tone: (list, rate) => D.tone(list, rate),
   resample: (x, a, b) => D.resample(x, a, b),
   /* вдягнути готову репліку: тривалість, тембр, гучність, частота відліків */

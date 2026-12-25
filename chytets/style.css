@@ -94,8 +94,21 @@ summary{display:inline-block;min-height:44px;padding:9px 0;font-weight:700;color
 
 /* Голос */
 .steps{counter-reset:s;display:grid;gap:30px;padding-top:8px}
-.steps li{counter-increment:s;display:grid;gap:12px}
+.steps>li{counter-increment:s;display:grid;gap:12px}
 .steps h3::before{content:counter(s) ". "}
+/* Голоси: вибраний чорний, як і скрізь, де щось вибрано */
+.voices{border:1.5px solid #000;border-radius:4px;overflow:hidden}
+.voice{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto}
+.voice+.voice{border-top:1.5px solid #000}
+.voice label{display:grid;align-content:center;gap:3px;padding:10px 12px 10px 16px;cursor:pointer}
+.voice b{font:900 22px/1.15 var(--book);overflow-wrap:anywhere}
+.voice small{font-size:15px;line-height:1.35;color:var(--lead)}
+.voice div{display:grid;align-content:center;padding:2px 16px 2px 0}
+.voice .link{text-align:right}
+.voice:not(:only-child):has(input:checked){background:#000;color:#fff}
+.voice:not(:only-child):has(input:checked) :is(small,.link){color:#fff}
+.voice:only-child label{cursor:default}
+.voice:has(input:focus-visible){outline:3px solid var(--blue);outline-offset:-4px}
 blockquote{font:400 19px/1.5 var(--book);padding-left:16px;border-left:4px solid var(--blue)}
 .note{font-weight:700}
 .meter{height:14px;border:1.5px solid #000;border-radius:3px;overflow:hidden}
