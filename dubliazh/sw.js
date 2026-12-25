@@ -1,6 +1,6 @@
 // Тримає додаток у телефоні, щоб він відкривався без інтернету, і приймає відео через «Поділитися» з галереї.
 // Рушій голосу (1 ГБ) зберігає сам себе, сюди він не потрапляє.
-const VERSION = 'e2f8822c4a';
+const VERSION = '386f0d55c5';
 const FILES = ["index.html", "about.html", "style.css", "app.js", "util.js", "mp4.js", "audio.js", "dsp.js", "dsp-client.js", "dsp-worker.js", "gemini.js", "voice.js", "fonts/dela.woff", "fonts/mplus-400.woff", "fonts/mplus-500.woff", "fonts/mplus-700.woff", "icons/icon.svg", "icons/icon-192.png", "engine/engine.js", "engine/worker.js", "engine/codec-worker.js", "manifest.webmanifest"];
 const SHELF = 'dubliazh-' + VERSION;
 

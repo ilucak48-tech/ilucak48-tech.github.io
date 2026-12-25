@@ -62,7 +62,7 @@ function show(mode) {
   $('bar').hidden = mode !== 'script'; $('go').hidden = $('byHand').hidden = false;
   refresh();
 }
-async function choose(file) {
+async function choose(file, again) {
   if (!file) return;
   if (S.busy) S.busy.abort(new DOMException('', 'AbortError'));
   $('note').className = 'note'; $('note').textContent = 'Читаю відео';
@@ -78,7 +78,7 @@ async function choose(file) {
   v.style.aspectRatio = wide && high ? turned ? `${high}/${wide}` : `${wide}/${high}` : ''; v.muted = false; v.src = S.url;
   document.querySelector(`input[name=part][value=${mp4.secs > 420 ? 'some' : 'all'}]`).checked = true;
   await restore();
-  show(S.lines.length ? 'script' : 'ready');
+  show(S.lines.length ? 'script' : 'ready'); if (again) S.kept = S.id; keep();
   (async () => { for (let i = 0; i * 30 < mp4.secs && S.file === file; i++) await block(i); })().catch(e => { if (S.file !== file) return; $('note').className = 'note bad'; $('note').textContent = e instanceof Oops ? e.message : 'Не вдалося прочитати звук цього відео.'; });
 }
 /* Слухаємо відео шматками по 30 секунд: рівні для доріжки й пошук голосів */
@@ -123,7 +123,7 @@ function save() {
   }, 500);
 }
 /* Android може закрити додаток посеред роботи: останнє відео лишаємо під рукою, щоб не шукати його знову */
-function keep() { if (S.kept === S.id || S.file.size > 1.5e9) return; S.kept = S.id; memory.put('files', 'last', { file: S.file, name: S.file.name }); }
+function keep() { if (S.kept === S.id || S.file.size > 1e9) return; S.kept = S.id; memory.put('files', 'last', { file: S.file, name: S.file.name }); }
 async function restore() {
   const p = await memory.get('projects', S.id); if (!p?.lines?.length) return;
   S.manner = voice.MANNERS[p.manner] ? p.manner : 'clear'; S.gain = p.gain || 0; S.cast = p.cast; S.lines = p.lines; for (const c of S.cast) if (c.sample) c.key = ownKey(c);
@@ -148,7 +148,7 @@ function pieces(t0, t1, talk) {                                // шматки �
 async function shots(times, signal) {                          // кадри, щоб Gemini бачив, хто говорить
   const v = document.createElement('video'), c = document.createElement('canvas'), out = []; v.muted = true; v.playsInline = true; v.preload = 'auto';
   const got = (ev, ms) => new Promise(r => { const end = ok => { clearTimeout(t); v.removeEventListener(ev, h); r(ok); }, h = () => end(true), t = setTimeout(() => end(false), ms); v.addEventListener(ev, h); });
-  let wait = got('loadeddata', 6000); v.src = S.url;
+  let wait = got('loadedmetadata', 6000); v.src = S.url;
   if (!await wait || !v.videoWidth) return out;
   const k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight)), g = c.getContext('2d'); c.width = v.videoWidth * k; c.height = v.videoHeight * k; let miss = 0;
   for (const at of times) {
@@ -187,7 +187,7 @@ async function listen(byHand) {
       if (S.mp4 !== mp4) return;
       S.lines = [...S.lines.filter(l => l.end <= t0 + .01 || l.start >= t1 - .01), ...lines.map(l => ({ id: Math.random().toString(36).slice(2, 9), seed: 1 + Math.floor(Math.random() * 1e6), takes: new Map(), ...l }))].sort((a, b) => a.start - b.start);
       S.cast = [...S.cast, ...people.filter(p => !S.cast.some(x => x.id === p.id))].filter(p => S.lines.some(l => l.who === p.id));
-      drop(); draw(); lane(); show('script'); save(); keep(); $('note').textContent = `${S.file.name}, ${span(mp4.secs)}`;
+      drop(); draw(); lane(); show('script'); save(); $('note').textContent = `${S.file.name}, ${span(mp4.secs)}`;
       $('script').scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
     });
   } catch (e) {
@@ -496,7 +496,7 @@ async function engineRow() {
 }
 $('engine').onclick = async () => {
   $('engine').disabled = true;
-  try { await awake(() => voice.load(p => gauge(p, false))); await engineRow(); }
+  try { await awake(() => voice.download(p => gauge(p, false))); await engineRow(); }
   catch (e) { await engineRow(); $('engineHint').textContent = e instanceof Oops ? e.message : 'Рушій не завантажився. Спробуйте ще раз.'; $('engineHint').className = 'err full'; if (e.more) $('engineHint').append(el('small', { className: 'hint', textContent: ' ' + e.more })); }
 };
 
@@ -532,7 +532,7 @@ addEventListener('beforeunload', e => { if (S.busy && S.mode === 'script') e.pre
 let prompt; addEventListener('beforeinstallprompt', e => { e.preventDefault(); prompt = e; $('install').hidden = false; }); $('install').onclick = async () => { prompt?.prompt(); await prompt?.userChoice; $('install').hidden = true; }; addEventListener('appinstalled', () => $('install').hidden = true);
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
 show('empty'); engineRow();
-memory.get('files', 'last').then(f => { if (!f?.file || S.file) return; $('resume').hidden = false; $('resume').textContent = `Продовжити: ${f.name}`; $('resume').onclick = () => { S.kept = null; choose(f.file); }; });
+memory.get('files', 'last').then(f => { if (!f?.file || S.file) return; $('resume').hidden = false; $('resume').textContent = `Продовжити: ${f.name}`; $('resume').onclick = () => choose(f.file, true); });
 if (new URLSearchParams(location.search).has('shared')) {      // відео прийшло через «Поділитися» з галереї
   history.replaceState(null, '', location.pathname);
   caches.open('shared').then(async c => { const r = await c.match('video'); if (!r) return; const b = await r.blob(); c.delete('video'); choose(new File([b], decodeURIComponent(r.headers.get('x-name') || 'відео.mp4'), { type: b.type })); }).catch(() => {});

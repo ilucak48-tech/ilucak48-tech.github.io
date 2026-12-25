@@ -30,17 +30,48 @@ export async function support() {                              // null, якщо
 }
 export async function saved() { try { return localStorage.getItem('dub.engine') === REV && await caches.has(SHELF); } catch { return false; } }
 
+const explain = e => {
+  if (e instanceof Oops) return e; const s = String(e?.message || e);
+  return /fetch|network|truncated|Load failed/i.test(s) ? new Oops('Рушій не довантажився: зник інтернет. Спробуйте ще раз, завантажене не пропало.', s, 'net')
+    : /quota/i.test(s) ? new Oops('Замало вільного місця: рушію треба понад 1 ГБ. Звільніть пам\'ять телефона й спробуйте ще раз.', s)
+    : /memory|lost|allocation/i.test(s) ? new Oops('Телефону забракло пам\'яті для рушія. Закрийте інші програми й відкрийте додаток знову.', s)
+    : new Oops('Рушій голосу не запустився.', s);
+};
+async function fits() {                                        // чи підходить телефон і чи є місце
+  const bad = await support(); if (bad) throw new Oops(bad, '', 'gpu');
+  navigator.storage?.persist?.().catch(() => {}); if (await saved()) return;
+  const e = await navigator.storage?.estimate?.().catch(() => null), left = e ? e.quota - e.usage : Infinity;
+  if (left < 1.3e9) throw new Oops('Замало вільного місця: рушію треба понад 1 ГБ. Звільніть пам\'ять телефона й спробуйте ще раз.', `вільно для додатка ${(left / 1e9).toFixed(1)} ГБ`);
+}
+
+/** Лише покласти рушій у телефон, не запускаючи. Запущений займає понад 1 ГБ оперативної пам'яті, і Android міг би закрити сторінку, поки людина вибирає відео чи бере ключ. */
+export async function download(onpart = () => {}) {
+  await fits();
+  try {
+    const shelf = await caches.open(SHELF), list = []; let total = 0, done = 0;
+    for (const m of ['backbone', 'zac', 'spk']) {
+      const r = await fetch(`${BASE}${m}/manifest.json`); if (!r.ok) throw new Error(`failed to fetch ${m}: ${r.status}`);
+      const man = await r.json(), size = man.shards.map(() => 0); for (const t of Object.values(man.tensors)) size[t.shard] += t.nbytes + (t.scales_nbytes || 0);
+      man.shards.forEach((name, i) => { list.push([`${BASE}${m}/${name}`, size[i]]); total += size[i]; });
+    }
+    for (const [url, size] of list) {
+      if (!await shelf.match(url)) {
+        const r = await fetch(url), want = +r.headers.get('content-length') || 0; let got = 0; if (!r.ok || !r.body) throw new Error(`failed to fetch ${url}: ${r.status}`);
+        await shelf.put(url, new Response(r.body.pipeThrough(new TransformStream({ transform(c, to) { got += c.byteLength; onpart({ loaded: done + Math.min(got, size), total }); to.enqueue(c); } })), { headers: { 'content-type': 'application/octet-stream' } }));
+        if (want && got !== want) { await shelf.delete(url); throw new Error(`failed to fetch ${url}: truncated (${got}/${want})`); }
+      }
+      done += size; onpart({ loaded: done, total });
+    }
+    try { localStorage.setItem('dub.engine', REV); } catch {}
+  } catch (e) { throw explain(e); }
+}
+
 export function load(onpart = () => {}) {
   if (dead) return Promise.reject(fallen());
   if (booting) { booting.watch.add(onpart); return booting; }
   const watch = new Set([onpart]), tell = p => watch.forEach(f => f(p));
   booting = (async () => {
-    const bad = await support(); if (bad) throw new Oops(bad, '', 'gpu');
-    navigator.storage?.persist?.().catch(() => {});
-    if (!await saved()) {
-      const e = await navigator.storage?.estimate?.().catch(() => null), left = e ? e.quota - e.usage : Infinity;
-      if (left < 1.3e9) throw new Oops('Замало вільного місця: рушію треба понад 1 ГБ. Звільніть пам\'ять телефона й спробуйте ще раз.', `вільно для додатка ${(left / 1e9).toFixed(1)} ГБ`);
-    }
+    await fits();
     try {
       mod ||= await import(new URL('engine/engine.js', import.meta.url).href);
       mod.engine.onFatal(m => { dead = String(m) || 'зупинка'; for (const f of [...waiting]) f(); });
@@ -51,11 +82,7 @@ export function load(onpart = () => {}) {
       known = new Set(Object.keys(doc?.directions || {}));
       try { localStorage.setItem('dub.engine', REV); } catch {}
     } catch (e) {
-      if (e instanceof Oops) throw e;
-      const s = String(e?.message || e);
-      throw /fetch|network|truncated|Load failed/i.test(s) ? new Oops('Рушій не довантажився: зник інтернет. Спробуйте ще раз, завантажене не пропало.', s, 'net')
-        : /memory|lost|OutOfMemory|allocation/i.test(s) ? new Oops('Телефону забракло пам\'яті для рушія. Закрийте інші програми й відкрийте додаток знову.', s)
-        : new Oops('Рушій голосу не запустився.', s);
+      throw explain(e);
     }
     up = true;
   })().catch(e => { booting = null; throw e; });
