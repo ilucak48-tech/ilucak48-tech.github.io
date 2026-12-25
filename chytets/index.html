@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="uk" data-app="chytets">
+<head>
+<meta charset="utf-8">
+<title>Читець</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="Читає вголос текст, фото й знімки екрана одним голосом">
+<meta name="robots" content="noindex">
+<!-- Сторінка звертається лише до сховища рушія голосу й до Google, якщо ви ввели ключ. Запис голосу з телефона не виходить. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src blob:; manifest-src 'self'; connect-src 'self' blob: https://generativelanguage.googleapis.com https://huggingface.co https://*.huggingface.co https://*.hf.co; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="main" data-mode="write">
+<noscript><p class="err">Увімкніть JavaScript: без нього додаток не працює.</p></noscript>
+
+<!-- Що читати -->
+<section id="write">
+  <header class="top"><h1>Читець</h1><button class="link" type="button" data-go="voice" id="toVoice">Голос</button></header>
+  <div class="pencil" aria-hidden="true"></div>
+  <p class="lead" id="lead">Читає вголос ваш текст або знімок екрана. Голос один, а стиль змінюється залежно від сцени.</p>
+  <textarea class="sheet" id="text" lang="uk" aria-label="Текст, який прочитати" placeholder="Вставте текст або дайте знімок"></textarea>
+  <ul class="shots" id="shots" hidden></ul>
+  <div class="trio">
+    <span><input class="away" type="file" id="photo" accept="image/*" multiple aria-label="Фото чи знімок"><label class="btn" for="photo">Фото чи знімок</label></span>
+    <span><input class="away" type="file" id="doc" accept=".txt,.srt,.vtt,.docx,.pdf,text/plain,application/pdf" aria-label="Файл із текстом"><label class="btn" for="doc">Файл</label></span>
+    <button class="btn" type="button" id="paste">Вставити</button>
+  </div>
+  <div class="row"><span id="styleL">Стиль</span>
+    <fieldset class="seg" id="style" aria-labelledby="styleL">
+      <label><input class="away" type="radio" name="style" value="scene" checked><span>За сценою</span></label>
+      <label><input class="away" type="radio" name="style" value="even"><span>Рівний</span></label>
+    </fieldset>
+    <p class="hint full" id="styleHint"></p></div>
+  <div id="keySlot"></div>
+  <p class="err" id="writeErr" role="alert" hidden></p>
+  <button class="btn main" type="button" id="go">Читати</button>
+  <p class="hint" id="broke" hidden></p>
+  <p class="legal"><button class="link" type="button" id="install" hidden>Встановити на телефон</button><a href="about.html">Про додаток</a><span class="hint">Версія 1</span></p>
+  <details id="trail" hidden><summary>Журнал останньої роботи</summary><p class="hint" id="trailText"></p></details>
+</section>
+
+<!-- Текст із ремарками -->
+<section id="score" hidden>
+  <header class="top small"><button class="link" type="button" data-go="write">Інший текст</button><button class="link" type="button" data-go="voice">Голос</button></header>
+  <article class="score" id="lines" lang="uk"></article>
+  <p class="hint" id="scoreHint">Торкніться фрази, щоб читати з неї.</p>
+</section>
+
+<!-- Голос -->
+<section id="voice" hidden>
+  <header class="top small"><h2>Голос</h2><button class="link" type="button" data-go="write">Готово</button></header>
+  <div class="pencil" id="motorPen" aria-hidden="true"></div>
+  <ol class="steps">
+    <li id="motorStep"><h3>Рушій</h3>
+      <p class="hint" id="motorHint"></p>
+      <button class="btn" type="button" id="motor">Завантажити, 1 ГБ</button></li>
+    <li id="sampleStep"><h3>Зразок голосу</h3>
+      <p id="have" hidden><span id="haveText"></span> <button class="link" type="button" id="forget">Видалити голос</button></p>
+      <p>Відео або запис, де говорить лише ця людина. Досить 20–30 секунд, краще без музики.</p>
+      <div class="duo"><span><input class="away" type="file" id="recFile" accept="audio/*,video/*" aria-label="Вибрати відео чи запис голосу"><label class="btn" for="recFile">Вибрати відео чи запис</label></span>
+        <button class="btn" type="button" id="rec">Записати зараз</button></div>
+      <div class="meter" id="meter" hidden><i></i></div>
+      <div id="cut" hidden>
+        <canvas id="wave" aria-hidden="true"></canvas>
+        <div class="range"><label for="from">Від <output id="fromT"></output></label><input type="range" id="from" min="0" step="0.1"><label for="to">До <output id="toT"></output></label><input type="range" id="to" min="0" step="0.1"></div>
+        <p class="hint">Посуньте так, щоб між позначками говорила лише ця людина.</p>
+        <button class="btn" type="button" id="other" hidden>Інше місце</button>
+      </div>
+      <p class="note" id="recNote" role="status" hidden></p>
+      <div id="recMore" hidden>
+        <button class="btn" type="button" id="recPlay">Послухати зразок</button>
+        <div class="row"><label for="name">Чий це голос</label><input type="text" id="name" autocomplete="off" placeholder="Наприклад, Оля"></div>
+        <label class="tick"><input type="checkbox" id="consent"><span>Ця людина знає про копію свого голосу й погодилася на неї</span></label>
+        <p class="err" id="recErr" role="alert" hidden></p>
+        <button class="btn main" type="button" id="recSave">Зберегти голос</button>
+      </div>
+      <details><summary>Що прочитати, якщо записуєте зараз</summary>
+        <blockquote lang="uk">Я, (ім'я), дозволяю створити копію мого голосу для додатка «Читець». Сьогодні надворі тихо, і ґанок аж блищить після дощу. Десь дзеленчить дзвоник, джміль гуде над яблунею. Дідусь усміхнувся й каже: «Ходімо, чай уже охолов!» А ти чуєш, як шумить річка за лісом? Їжак пирхнув, згорнувся клубком і зник у траві. Гей, зачекай, не поспішай так! Гаразд, ідемо разом, бо вже вечоріє.</blockquote>
+        <p class="hint">Тиха кімната, телефон за долоню від губ, звичайний голос.</p></details></li>
+    <li id="tuneStep"><h3>Калібрування</h3>
+      <p>Читець скаже ту саму фразу двома способами, а ви виберете кращий. Це п'ять-сім пар.</p>
+      <p class="hint" id="tuned" hidden></p>
+      <button class="btn main" type="button" id="tune">Почати</button>
+      <button class="btn main" type="button" id="toText" data-go="write" hidden>До тексту</button></li>
+    <li id="keyHome"><h3>Ключ Gemini</h3>
+      <div class="row" id="keyRow"><label for="key">Ключ Gemini</label><input type="password" id="key" autocomplete="off" spellcheck="false" aria-label="Ключ Gemini">
+        <p class="hint full">Gemini дістає текст зі знімків, перекладає чуже й підказує стиль. Ключ той самий, що в «Дубляжі». Він лишається в телефоні й іде лише до Google.</p>
+        <p class="full"><a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Взяти ключ у Google AI Studio</a></p></div></li>
+  </ol>
+</section>
+
+<!-- Калібрування -->
+<section id="tuning" hidden>
+  <header class="top small"><h2>Який кращий?</h2><button class="link" type="button" id="enough">Досить</button></header>
+  <div class="pencil" id="tunePen" aria-hidden="true"></div>
+  <p class="hint" id="tuneState" role="status"></p>
+  <blockquote id="tuneLine" lang="uk"></blockquote>
+  <div class="ab a"><button type="button" class="hear" id="hearA"><b>Перший</b><span></span></button><button type="button" class="take" id="takeA">Цей кращий</button></div>
+  <div class="ab b"><button type="button" class="hear" id="hearB"><b>Другий</b><span></span></button><button type="button" class="take" id="takeB">Цей кращий</button></div>
+  <button class="link" type="button" id="takeSame">Не чую різниці</button>
+  <p class="err" id="tuneErr" role="alert" hidden></p>
+</section>
+
+<!-- Керування читанням -->
+<div class="bar" id="bar" hidden>
+  <div class="pencil" id="pen" aria-hidden="true"></div>
+  <p class="err" id="barErr" role="alert" hidden></p>
+  <div id="edit" hidden>
+    <textarea id="fixText" rows="1" lang="uk" aria-label="Як сказати цю фразу"></textarea>
+    <div class="duo"><select id="fixMood" aria-label="Настрій"></select><select id="fixHow" aria-label="Як сказано"></select></div>
+    <div class="duo"><button class="btn" type="button" id="fixHear">Послухати</button><button class="btn" type="button" id="fixDone">Готово</button></div>
+  </div>
+  <div id="deck">
+    <p id="state" role="status"></p>
+    <div class="deck"><button class="btn" type="button" id="prev" aria-label="Попередня фраза"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14M19 5v14L9 12z"/></svg></button><button class="btn main" type="button" id="play">Читати</button><button class="btn" type="button" id="next" aria-label="Наступна фраза"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5v14M5 5v14l10-7z"/></svg></button></div>
+    <div class="links"><button class="link" type="button" id="fix">Правити фразу</button><button class="link" type="button" id="save">Зберегти звук</button></div>
+  </div>
+</div>
+</main>
+</body>
+</html>

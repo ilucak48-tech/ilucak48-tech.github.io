@@ -1,0 +1,19 @@
+{
+  "name": "Читець",
+  "short_name": "Читець",
+  "description": "Читає вголос текст, фото й знімки екрана одним голосом",
+  "lang": "uk",
+  "id": "/chytets/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/mask-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "share_target": { "action": "./share", "method": "POST", "enctype": "multipart/form-data", "params": { "title": "title", "text": "text", "url": "url", "files": [{ "name": "files", "accept": ["image/*", "text/plain", ".txt", ".srt", ".docx", "application/pdf"] }] } }
+}

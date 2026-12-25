@@ -2,10 +2,23 @@
 <html lang="uk">
 <head>
 <meta charset="utf-8">
-<title>Дубляж</title>
+<title>Дубляж і Читець</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta http-equiv="refresh" content="0; url=dubliazh/">
+<style>
+@font-face{font-family:"Dela Gothic One";src:url(dubliazh/fonts/dela.woff) format("woff");font-weight:900;font-display:swap}
+@font-face{font-family:Literata;src:url(chytets/fonts/literata.woff) format("woff");font-weight:300 900;font-display:swap}
+@font-face{font-family:"M PLUS 1p";src:url(chytets/fonts/mplus-400.woff) format("woff");font-display:swap}
+body{margin:0;min-height:100dvh;display:grid;grid-template-rows:1fr 1fr;font:400 18px/1.45 "M PLUS 1p",Roboto,system-ui,sans-serif}
+a{display:grid;align-content:center;gap:10px;padding:24px;color:#000;text-decoration:none}
+a:focus-visible{outline:4px solid #FFD500;outline-offset:-8px}
+b{font:900 44px/1.1 "Dela Gothic One",system-ui,sans-serif}
+.d{background:#0057B7;color:#fff}
+.c b{font-family:Literata,serif;font-size:50px}
+</style>
 </head>
-<body><p><a href="dubliazh/">Відкрити «Дубляж»</a></p></body>
+<body>
+<a class="d" href="dubliazh/"><b>Дубляж</b><span>Озвучує фільми й аніме українською</span></a>
+<a class="c" href="chytets/"><b>Читець</b><span>Читає вголос текст, фото й знімки екрана</span></a>
+</body>
 </html>
