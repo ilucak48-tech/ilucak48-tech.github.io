@@ -20,8 +20,8 @@ export const LEVEL = { normal: 0, shout: 2.5, whisper: -7 };    // наскіл�
 /** Налаштування голосу. Починаємо з цих, решту вирішує калібрування. */
 export const START = { sounds: false, clear: true, close: false, rate: 26, tempo: 0, range: 0, feel: 1 };
 
-/** Запит до рушія. few, sounds, pick, cond каже motor.speak: він знає, що вміє цей телефон */
-export function plan({ text, id, mood = 'neutral', how = 'normal', seed, cal, few, sounds: byEar, pick, cond }) {
+/** Запит до рушія. few, sounds, pick, cond, hold каже motor.speak: він знає, що вміє цей телефон */
+export function plan({ text, id, mood = 'neutral', how = 'normal', seed, cal, few, sounds: byEar, pick, cond, hold }) {
   const plain = bare(text), feel = cal.feel ?? 1, doses = {};
   const add = (list, k = 1) => { for (const [n, d] of Object.entries(list)) doses[n] = (doses[n] || 0) + d * k; };
   if (cal.clear) add({ 'room.clean': 2, 'mood.clarity': 1, ...(how === 'normal' && { 'delivery.conversational': -2 }) });
@@ -33,7 +33,7 @@ export function plan({ text, id, mood = 'neutral', how = 'normal', seed, cal, fe
     text: byEar ? sounds(text) : plain, language: 'uk', speaker_mode: 'embedding', speaker_embedding_id: id, stream: false, format: 'pcm', seed,
     max_tokens: budget(plain),
     short_text: 'off', ...(boost && { speaker_cfg_scale: 1.6 }), ...(Object.keys(use).length && { controls: use }),
-    ...(mood !== 'neutral' && feel >= 1 && Object.keys(use).some(k => /^emotions/.test(k)) && { steer_hold: .5 }),   // у довгій фразі почуття не має згасати одразу
+    ...(hold && mood !== 'neutral' && feel >= 1 && Object.keys(use).some(k => /^emotions/.test(k)) && { steer_hold: .5 }),   // у довгій фразі почуття не має згасати одразу
     ...(cond && { condition_values: { ...(cal.clear && { fmax: 22050 }), ...(!few && { speaking_rate: cal.rate }) } })
   };
 }

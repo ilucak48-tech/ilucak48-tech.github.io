@@ -52,7 +52,8 @@ function refresh() {
   $('styleHint').textContent = scene ? 'Gemini підкаже, де сердито, а де пошепки. Для цього текст прочитає Google.' : pics ? 'Без ремарок. Знімок усе одно розпізнає Google.' : 'Без ремарок. Текст лишається в телефоні.';
   $('keyRow').hidden = S.mode === 'write' && !$('writeErr').dataset.key && !(need && !key());
   $('go').textContent = v ? 'Читати' : 'Спершу голос';
-  $('tune').disabled = !v || !!T.on; $('tune').textContent = v?.tuned ? 'Відкалібрувати знову' : 'Почати'; $('tune').classList.toggle('main', !v?.tuned); $('toText').hidden = !v?.tuned; $('tuned').hidden = !v?.tuned; $('tuned').textContent = v?.tuned ? `Зараз: ${about(v.cal)}.` : '';
+  const more = v && todo(v)?.length || 0; $('tune').disabled = $('tuneFresh').disabled = !v || !!T.on; $('tune').textContent = more ? 'Продовжити' : v?.tuned ? 'Відкалібрувати знову' : 'Почати'; $('tune').classList.toggle('main', !v?.tuned); $('tuneFresh').hidden = !more; $('toText').hidden = !v?.tuned;
+  $('tuned').hidden = !v?.tuned && !more; $('tuned').textContent = v ? `Зараз: ${about(v.cal)}.${more ? ` Лишилося порівняти: ${plural(more, 'пара', 'пари', 'пар')}.` : ''}` : '';
   $('tuneH').textContent = many ? `Калібрування: ${v.name}` : 'Калібрування';
 }
 const style = () => document.querySelector('input[name=style]:checked').value;
@@ -352,7 +353,7 @@ $('recSave').onclick = async () => {
   if (!fresh) return; if (!$('consent').checked) return oops('recErr', new Oops('Без згоди цієї людини копіювати голос не можна.'));
   hush(); halt(); $('recSave').disabled = true; try {
     const base = $('name').value.trim() || `Голос ${S.voices.length + 1}`, when = Date.now(); let name = base; for (let k = 2; S.voices.some(v => v.name === name); k++) name = `${base} ${k}`;
-    const v = { id: 'voice:' + when, name, cut: 3, sample: toInt16(await made()), cal: { ...(S.voice?.tuned ? S.voice.cal : START) }, tuned: false, when };   // починаємо з того, що вже підібрано на цьому телефоні
+    const v = { id: 'voice:' + when, name, cut: 3, sample: toInt16(await made()), cal: { ...(S.voice?.tuned ? S.voice.cal : START) }, tuned: false, left: null, when };   // починаємо з того, що вже підібрано на цьому телефоні
     await keepVoice(v); if (!(await memory.get('files', v.id))?.sample) throw new Oops('Телефон не зберіг голос: замало вільного місця. Звільніть пам\'ять і спробуйте ще раз.'); S.voices.push(v); choose(v); $('name').value = ''; navigator.storage?.persist?.().catch(() => {}); forgetFresh(); note(''); $('consent').checked = false; refresh(); $('tuneStep').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' }); } catch (e) { oops('recErr', e); } $('recSave').disabled = false;
 };
 
@@ -360,14 +361,17 @@ $('recSave').onclick = async () => {
  *  Калібрування
  * ------------------------------------------------------------------ */
 const T = { on: false };
-$('tune').onclick = async () => {
-  const v = S.voice; if (!v || T.on) return; hush(); T.on = true; show('tuning'); fine('tuneErr'); ctx ||= new AudioContext(); ctx.resume(); let cal = { ...START, ...v.cal }, live = true, last = ''; const quit = new Promise(r => { T.halt = new AbortController(); T.stop = () => { live = false; T.halt.abort(); halt(); r('quit'); }; });
+/** Які пари ще не порівняно: null не починали, [] усе зроблено. До «Версії 4» цього не записували, а зупинялися всі на останній парі. */
+const todo = v => 'left' in v ? v.left : v.cut && JSON.stringify({ ...START, ...v.cal }) !== JSON.stringify(START) ? ['feel'] : null;
+$('tune').onclick = () => tune(); $('tuneFresh').onclick = () => tune(true);
+async function tune(fresh) {
+  const v = S.voice; if (!v || T.on) return; hush(); T.on = true; show('tuning'); fine('tuneErr'); ctx ||= new AudioContext(); ctx.resume(); let cal = { ...START, ...(fresh ? {} : v.cal) }, live = true, last = ''; const quit = new Promise(r => { T.halt = new AbortController(); T.stop = () => { live = false; T.halt.abort(); halt(); r('quit'); }; });
   const side = { A: { b: $('hearA'), t: $('takeA') }, B: { b: $('hearB'), t: $('takeB') } }, off = on => { for (const s of Object.values(side)) { s.b.disabled = s.t.disabled = on; } $('takeSame').disabled = on; }, word = (s, t) => { side[s].b.lastElementChild.textContent = t; };
   trail.begin('калібрування'); off(true); $('tuneAgain').hidden = true; word('A', ''); word('B', ''); $('tuneLine').textContent = ''; $('tuneState').textContent = 'Готую голос'; pen('tunePen', 0); S.loading = (t, p) => { if (t) { $('tuneState').textContent = t; pen('tunePen', p); } }; let how = '';
   const play = async (s, pcm) => { halt(); const me = S.play = {}; for (const o of Object.values(side)) o.b.removeAttribute('data-now'); side[s].b.dataset.now = ''; await sound(pcm, me); side[s].b.removeAttribute('data-now'); if (S.play === me) S.play = null; };
   try {
     await awake(async () => {
-      await wake(); const list = order(motor.skills()); let total = list.length;
+      await wake(); const rest = fresh ? null : todo(v), list = rest?.length ? [...rest] : order(motor.skills()); let total = list.length;
       /* Поки рушій працює, лічимо секунди: видно, що він не завис */
       const make1 = async (o, c, s) => { const t0 = Date.now(), tick = setInterval(() => { if (live) word(s, `готую… ${Math.round((Date.now() - t0) / 1000)} с`); }, 1000); word(s, 'готую…'); try { return await Promise.race([make(o, c, v, T.halt.signal), quit]); } catch (e) { if (e.kind !== 'silent') throw e; why = e; return null; } finally { clearInterval(tick); } }; let why = null;
       for (let k = 0; list.length && live; k++) {
@@ -376,21 +380,21 @@ $('tune').onclick = async () => {
         const a = await make1(o, A, 'A'); if (!live) return; if (a) { word('A', 'торкніться, щоб послухати'); side.A.b.disabled = false; side.A.b.onclick = () => play('A', a); play('A', a); } else word('A', 'не вийшло');
         const b = await make1(o, B, 'B'); if (!live) return; if (!a && !b) throw why;
         const twins = a && b && a.length === b.length && a.every((v, i) => i % 97 || v === b[i]);
-        if (!a || !b || twins || (p.needs && !motor.skills()[p.needs])) { cal = { ...(a ? b ? p.a : A : B) }; if (!motor.skills().sounds) cal.sounds = false; last = ''; total--; k--; v.cal = cal; await keepVoice(v); continue; }   // один зі способів на цьому телефоні не працює або нічого не змінює: лишаємо той, що працює
+        if (!a || !b || twins || (p.needs && !motor.skills()[p.needs])) { cal = { ...(a ? b ? p.a : A : B) }; if (!motor.skills().sounds) cal.sounds = false; last = ''; total--; k--; v.cal = cal; v.left = [...list]; await keepVoice(v); continue; }   // один зі способів на цьому телефоні не працює або нічого не змінює: лишаємо той, що працює
         word('B', 'торкніться, щоб послухати'); side.B.b.onclick = () => play('B', b); let open = true;
         const pick = new Promise(r => { $('takeA').onclick = () => r('A'); $('takeB').onclick = () => r('B'); $('takeSame').onclick = () => r('same'); }); off(false);
         (async () => { while (open && live && S.play) await pause(60); await pause(250); if (open && live && !S.play) play('B', b); })();   // перший дозвучав: другий вмикається сам
         const said = await Promise.race([pick, quit]); open = false; if (!live) return; halt();
         const won = said === 'same' ? p.a : said === 'A' ? A : B, first = won === p.a; cal = p.from && said === 'same' ? { ...cal } : { ...won }; last = said === 'same' ? '' : p.words[first ? 0 : 1]; if (first && p.miss) { list.unshift(p.miss); total++; }
-        v.cal = cal; await keepVoice(v);
+        v.cal = cal; v.left = [...list]; await keepVoice(v);
       }
-      if (live) { v.cal = cal; v.tuned = true; await keepVoice(v); how = about(cal); }
+      if (live) { v.cal = cal; v.tuned = true; v.left = []; await keepVoice(v); how = about(cal); }
     });
     if (live) { T.on = false; T.stop = null; await leave(); $('tuneStep').scrollIntoView({ block: 'center' }); }
   } catch (e) { how = e.message; if (live) { off(true); $('tuneState').textContent = ''; word('A', ''); word('B', ''); $('tuneAgain').hidden = false; oops('tuneErr', e); } }
   finally { journal(trail.end(how)); T.on = false; for (const s of Object.values(side)) s.b.removeAttribute('data-now'); refresh(); }
-};
-$('tuneAgain').onclick = () => { if (motor.isReady()) $('tune').onclick(); else location.reload(); };
+}
+$('tuneAgain').onclick = () => { if (motor.isReady()) tune(); else location.reload(); };
 $('enough').onclick = async () => { const v = S.voice; if (v) { v.tuned = true; await keepVoice(v); } leave(); };
 
 /* ---- запуск ---- */

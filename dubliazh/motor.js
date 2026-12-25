@@ -8,8 +8,8 @@ const SHELF = 'zonos3-web-models-v6';
 
 const session = 'app-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
 let mod = null, booting = null, up = false, dead = '';
-/** Що вміє завантажений рушій: sounds (читати запис звуками), pauses (робити паузу в потрібному місці), known (які ручки є) */
-export const can = { sounds: false, pauses: false, known: new Set() }; const ids = new Map();
+/** Що вміє завантажений рушій: sounds (читати запис звуками), pauses (робити паузу в потрібному місці), known (які ручки є), hold (уміє тримати почуття довгою фразою) */
+export const can = { sounds: false, pauses: false, hold: false, known: new Set() }; const ids = new Map();
 export const isReady = () => up && !dead;
 
 /** Чи є тут узагалі доступ до відеочипа. Сам чип не чіпаємо: він потрібен лише для озвучення. */
@@ -68,7 +68,7 @@ export function load(onpart = () => {}) {
       mod.engine.onFatal(m => { dead = String(m) || 'зупинка'; for (const f of [...waiting]) f(); });
       mod.engine.onEncoderProgress(p => extra(p));
       await mod.engine.init(p => tell({ loaded: p.loaded, total: p.total, fetched: p.fetched }), { base: BASE });
-      const caps = await json('GET', '/v2/capabilities'); can.sounds = !!caps.phoneme_tokens; can.pauses = !!caps.pause_tokens;
+      const caps = await json('GET', '/v2/capabilities'); can.sounds = !!caps.phoneme_tokens; can.pauses = !!caps.pause_tokens; can.hold = !!caps.steer_release;
       const doc = await json('GET', '/v2/controls').catch(() => null);
       can.known = new Set(Object.keys(doc?.directions || {}));
       try { localStorage.setItem('dub.engine', REV); } catch {}
@@ -93,7 +93,7 @@ function guarded(job, signal) {
 async function request(method, path, body, signal) {
   if (dead) throw fallen(); signal?.throwIfAborted();
   const r = await guarded(mod.localFetch(path, { method, headers: { 'X-TTS-Session-ID': session, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body), signal }), signal);
-  if (!r.ok) { const t = await r.text(); let d; try { d = JSON.parse(t).detail; } catch {} throw new Oops('Рушій не зміг це озвучити.', `${r.status} ${typeof d === 'string' ? d : JSON.stringify(d) || t.slice(0, 200)}`); }
+  if (!r.ok) { const t = await r.text(); let d; try { d = JSON.parse(t).detail; } catch {} throw new Oops('Рушій не зміг це озвучити.', `${r.status} ${typeof d === 'string' ? d : JSON.stringify(d) || t.slice(0, 200)}`, r.status === 400 ? 'refused' : ''); }
   return r;
 }
 const json = async (...a) => (await request(...a)).json();
@@ -106,9 +106,19 @@ export async function addVoice(name, sample) {
   return ids.get(key);
 }
 
+/* Рушій у телефоні вміє менше, ніж описано в його документації. Відмову він дає одразу, ще до роботи: тоді прибираємо з запиту те,
+   на що він скаржиться (або найменш потрібне), і пробуємо знову. Звичайний голос краще за жодного. */
+const SPARE = ['steer_hold', 'speaker_cfg_scale', 'condition_values', 'controls'], refused = new Set();
+const without = (body, k) => { const { [k]: _, ...rest } = body; if (!k.includes('.')) return rest; const { [k]: __, ...controls } = body.controls || {}, { controls: ___, ...bare } = body; return Object.keys(controls).length ? { ...bare, controls } : bare; };
+const has = (body, k) => k.includes('.') ? body.controls?.[k] != null : body[k] != null;
 /** Готовий запит → сирий звук (44,1 кГц, один канал) */
 async function generate(body, signal) {
-  const r = await request('POST', '/v2/generate', body, signal), b = await guarded(r.arrayBuffer(), signal);
+  let r; for (const k of refused) if (has(body, k)) body = without(body, k);
+  while (!r) try { r = await request('POST', '/v2/generate', body, signal); } catch (e) {
+    const named = [...(e.more || '').matchAll(/[a-z]+(?:[._][a-z0-9]+)+/g)].map(m => m[0]).find(k => (SPARE.includes(k) || k.includes('.')) && has(body, k)), k = named || SPARE.find(k => has(body, k));
+    if (e.kind !== 'refused' || !k) throw e; body = without(body, k); if (named) refused.add(k); faults.push(e.more.slice(0, 160)); if (faults.length > 3) faults.shift();
+  }
+  const b = await guarded(r.arrayBuffer(), signal);
   if (b.byteLength < 4000) return new Float32Array(0);
   return new Float32Array(b);
 }
@@ -124,7 +134,7 @@ try { const f = JSON.parse(localStorage.getItem('dub.fit')); if (f?.v === FIT) f
 const learn = o => { Object.assign(fit, o); try { localStorage.setItem('dub.fit', JSON.stringify(fit)); } catch {} };
 /** Чи діють на цьому телефоні настрої та чи варто пробувати запис звуками */
 export const skills = () => ({ moods: STEPS[fit.step].inner !== false, sounds: can.sounds && fit.sounds !== false });
-const able = k => ({ cond: STEPS[k].cond !== false, pick: doses => Object.fromEntries(Object.entries(doses).filter(([n]) => (!can.known.size || can.known.has(n)) && (INNER.test(n) ? STEPS[k].inner : STEPS[k].outer) !== false)) });
+const able = k => ({ hold: can.hold, cond: STEPS[k].cond !== false, pick: doses => Object.fromEntries(Object.entries(doses).filter(([n]) => (!can.known.size || can.known.has(n)) && (INNER.test(n) ? STEPS[k].inner : STEPS[k].outer) !== false)) });
 
 const faults = []; try { new BroadcastChannel('zonos').onmessage = e => { faults.push(String(e.data).slice(0, 160)); if (faults.length > 3) faults.shift(); }; } catch {}   // на що скаржиться відеочип
 /** Прислухатися: чи це голос. voiced: скільки секунд справді звучить */
