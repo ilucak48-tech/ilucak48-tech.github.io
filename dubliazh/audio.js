@@ -1,6 +1,6 @@
 // Звук самого відео: читаємо шматками (довгий фільм не вміститься в пам'ять) і записуємо назад у AAC
 import { Oops, pause } from './util.js';
-import { buildMp4, editLen, sound, trackOf, box, full, join, words } from './mp4.js';
+import { buildMp4, editLen, sound, trackOf, box, full, join, words, Window } from './mp4.js';
 
 export class Original {
   constructor(mp4) {
@@ -16,9 +16,26 @@ export class Original {
     this.secs = p;
   }
 
+  /* Звук лежить у файлі впереміш із картинкою. Дістаємо його один раз, суцільними шматками, і далі тримаємо при собі. */
+  #store = new Map(); #held = 0; #line = Promise.resolve();
+  #block(k) {
+    if (this.#store.has(k)) return this.#store.get(k);
+    const { t } = this, a = k * 1024, b = Math.min(t.n, a + 1024), job = this.#line.catch(() => {}).then(async () => {
+      let size = 0; for (let i = a; i < b; i++) size += t.size[i];
+      const out = new Uint8Array(size), w = new Window(t.src); let o = 0;
+      for (let i = a; i < b; i++) { out.set(await w.bytes(t.at[i], t.at[i] + t.size[i]), o); o += t.size[i]; }
+      this.#held += size; for (const old of this.#store.keys()) { if (this.#held < 6e7 || old === k) break; const x = await this.#store.get(old); this.#held -= x.length; this.#store.delete(old); }
+      return out;
+    });
+    this.#line = job; this.#store.set(k, job); job.catch(() => this.#store.delete(k)); return job;
+  }
   async #decode(i0, i1) {                                      // звук кадрів від i0 до i1
-    const { t } = this, cut = k => t[k].subarray(i0, i1), piece = { ...t, n: i1 - i0, edits: [], size: cut('size'), at: cut('at'), dur: cut('dur'), cto: cut('cto'), sync: cut('sync'), desc: cut('desc') };
-    const bytes = await buildMp4({ scale: this.scale, tracks: [piece], type: 'audio/mp4' }).arrayBuffer();
+    const { t } = this, cut = k => t[k].subarray(i0, i1), at = new Float64Array(i1 - i0); let size = 0;
+    for (let i = i0; i < i1; i++) { at[i - i0] = size; size += t.size[i]; }
+    const src = new Uint8Array(size);
+    for (let k = i0 >> 10, o = 0; k << 10 < i1; k++) { const b = await this.#block(k); let skip = 0, take = 0; for (let i = k << 10, e = Math.min(t.n, i + 1024); i < e; i++) if (i < i0) skip += t.size[i]; else if (i < i1) take += t.size[i]; src.set(b.subarray(skip, skip + take), o); o += take; }
+    const piece = { ...t, src, n: i1 - i0, edits: [], at, size: cut('size'), dur: cut('dur'), cto: cut('cto'), sync: cut('sync'), desc: cut('desc') };
+    const bytes = await (await buildMp4({ scale: this.scale, tracks: [piece], type: 'audio/mp4' })).arrayBuffer();
     try { return await new OfflineAudioContext(2, 1, this.rate).decodeAudioData(bytes); }
     catch (e) { throw new Oops('Телефон не може прочитати звук цього відео. Збережіть відео як звичайний MP4 і виберіть ще раз.', `${t.codec}: ${e}`); }
   }
@@ -93,7 +110,7 @@ export async function makeEncoder(rate) {
 export async function settle({ track, fed, pad }, scale, rate, probe, at) {
   const len = Math.round(fed / rate * scale), r = track.scale, d0 = track.dur[0]; track.edits[0].len = len;
   const i0 = Math.max(0, Math.floor(at * r / d0) - 6), i1 = Math.min(track.n, i0 + Math.ceil((probe.length / rate * r + 9000) / d0) + 12), cut = k => track[k].subarray(i0, i1);
-  let y; try { y = (await new OfflineAudioContext(2, 1, rate).decodeAudioData(await buildMp4({ scale, tracks: [{ ...track, n: i1 - i0, edits: [], size: cut('size'), at: cut('at'), dur: cut('dur'), cto: cut('cto'), sync: cut('sync'), desc: cut('desc') }], type: 'audio/mp4' }).arrayBuffer())).getChannelData(0); } catch { return false; }
+  let y; try { y = (await new OfflineAudioContext(2, 1, rate).decodeAudioData(await (await buildMp4({ scale, tracks: [{ ...track, n: i1 - i0, edits: [], size: cut('size'), at: cut('at'), dur: cut('dur'), cto: cut('cto'), sync: cut('sync'), desc: cut('desc') }], type: 'audio/mp4' })).arrayBuffer())).getChannelData(0); } catch { return false; }
   const base = Math.round(at * rate) - Math.round(i0 * d0 / r * rate); let best = 0, top = 0;
   const score = (d, st) => { let s = 0, p = 1e-9, q = 1e-9; for (let i = 0; i < probe.length; i += st) { const a = probe[i], c = y[base + d + i] || 0; s += a * c; p += a * a; q += c * c; } return s / Math.sqrt(p * q); };
   for (let d = -300; d < 5300; d += 3) { const v = score(d, 7); if (v > top) { top = v; best = d; } }

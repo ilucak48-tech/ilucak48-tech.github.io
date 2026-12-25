@@ -4,12 +4,14 @@ import { openMp4, buildMp4, FTYP } from './mp4.js';
 import { Original, makeEncoder, settle } from './audio.js';
 import { recognise, shorten, tidy, ended, MOODS, HOWS } from './gemini.js';
 import * as voice from './voice.js';
+import { stills } from './frames.js';
+import * as trail from './trail.js';
 import { dsp } from './dsp-client.js';
 import { loud, segments, snap, spread, STEP } from './dsp.js';
 
 const PER = 25, SUN = '#FFD500', SWATCH = ['#0057B7', '#C8102E', '#00796B', '#8A3FFC', '#B25E00', '#000000', '#D02670', '#5E6B00'];
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
-const S = { mode: 'empty', file: null, mp4: null, url: '', audio: null, id: '', from: 0, lev: null, blocks: [], lines: [], cast: [], manner: 'clear', gain: 0, result: null, busy: null, open: null, pace: 1.7 };
+const S = { mode: 'empty', file: null, mp4: null, url: '', audio: null, id: '', from: 0, lev: null, blocks: [], monos: new Map(), lines: [], cast: [], manner: 'clear', gain: 0, result: null, busy: null, open: null, pace: 1.7 };
 const view = { a: null, b: null, total: 12, head: null, from: 0, to: 0 };
 const el = (tag, set = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(set)) if (k === 'data') Object.assign(e.dataset, v); else if (k.startsWith('aria') || k === 'for' || k === 'lang' || k === 'datetime') e.setAttribute(k, v); else e[k] = v; e.append(...kids.filter(x => x != null)); return e; };
 const who = l => S.cast.find(p => p.id === l.who);
@@ -43,7 +45,9 @@ new ResizeObserver(paint).observe($('laneA'));
 /* Малюємо без відеочипа: він зайнятий рушієм голосу й може скинути картинку. Якщо смужки все ж зникли, малюємо знову. */
 for (const id of ['laneA', 'laneB']) $(id).addEventListener('contextrestored', paint);
 addEventListener('pageshow', paint); document.addEventListener('visibilitychange', () => document.hidden || paint());
-(function tick() { const v = $('video'); if (!v.paused && S.file) { view.head = v.currentTime; paint(); mark(); } requestAnimationFrame(tick); })();
+let runs = false, ran = 0;                                     // головка біжить лише під час відтворення, решту часу екран відпочиває
+function tick(t) { const v = $('video'); if (!(runs = !v.paused && !v.ended && !!S.file)) return; if (t - ran > 30) { ran = t; view.head = v.currentTime; paint(); mark(); } requestAnimationFrame(tick); }
+$('video').addEventListener('play', () => { if (!runs) { runs = true; requestAnimationFrame(tick); } });
 $('video').addEventListener('seeked', () => { if (S.file) { view.head = $('video').currentTime; paint(); mark(); } });
 for (const id of ['laneA', 'laneB']) $(id).onclick = e => { if (S.file) $('video').currentTime = e.offsetX / $(id).clientWidth * view.total; };
 let marked = null;
@@ -62,34 +66,54 @@ function show(mode) {
   $('bar').hidden = mode !== 'script'; $('go').hidden = $('byHand').hidden = false;
   refresh();
 }
+/* Файл із галереї Android віддає через системну службу, і часті звернення до неї вішають увесь телефон.
+   Тому невелике відео копіюємо до себе одним махом і працюємо лише з копією. Заразом вона лишається під рукою, якщо додаток закриється. */
+async function bring(file) {
+  if (file.size > 5e8) { memory.drop('files', 'last'); return file; }
+  const mark = Math.random().toString(36).slice(2), late = pause(30000);
+  await Promise.race([memory.put('files', 'last', { file, name: file.name, mark }), late]);
+  const got = await Promise.race([memory.get('files', 'last'), late]); return got?.mark === mark && got.file?.size === file.size ? got.file : file;
+}
 async function choose(file, again) {
   if (!file) return;
   if (S.busy) S.busy.abort(new DOMException('', 'AbortError'));
+  const me = S.pick = {}; $('broke').hidden = true;
   $('note').className = 'note'; $('note').textContent = 'Читаю відео';
   let mp4;
-  try { mp4 = await openMp4(file); }
-  catch (e) { $('note').className = 'note bad'; $('note').textContent = e instanceof Oops ? e.message : 'Не вдалося прочитати цей файл. Скопіюйте відео в пам\'ять телефона й виберіть ще раз.'; return; }
+  try { mp4 = await openMp4(file); if (S.pick !== me) return; if (!again) { const own = await bring(file); if (S.pick !== me) return; if (own !== file) mp4 = await openMp4(file = own); } }
+  catch (e) { if (S.pick !== me) return; $('note').className = 'note bad'; $('note').textContent = e instanceof Oops ? e.message : 'Не вдалося прочитати цей файл. Скопіюйте відео в пам\'ять телефона й виберіть ще раз.'; return; }
   stop(); drop(true); if (S.url) URL.revokeObjectURL(S.url);
   const ends = new Uint8Array(await new Blob([file.slice(0, 40000), file.slice(-40000)]).arrayBuffer()); let sum = ''; for (let i = 0; i < ends.length; i += 61) sum += String.fromCharCode(ends[i]);
-  Object.assign(S, { file, mp4, url: URL.createObjectURL(file), audio: new Original(mp4), id: digest(file.size + '|' + mp4.secs + '|' + sum), from: 0, lines: [], cast: [], open: null, result: null, blocks: [], lev: new Float32Array(Math.ceil(mp4.secs / STEP)) });
+  Object.assign(S, { file, mp4, url: URL.createObjectURL(file), audio: new Original(mp4), id: digest(file.size + '|' + mp4.secs + '|' + sum), from: 0, lines: [], cast: [], open: null, result: null, blocks: [], monos: new Map(), lev: new Float32Array(Math.ceil(mp4.secs / STEP)) });
   Object.assign(view, { a: new Float32Array(Math.ceil(mp4.secs * PER)), b: null, total: mp4.secs, head: 0, from: 0, to: 0 }); lifts.clear();
   $('note').textContent = `${file.name}, ${span(mp4.secs)}`;
   const d = new DataView(mp4.video.shape.buffer), wide = d.getUint32(36), high = d.getUint32(40), turned = !d.getInt32(0) && d.getInt32(4), v = $('video');
   v.style.aspectRatio = wide && high ? turned ? `${high}/${wide}` : `${wide}/${high}` : ''; v.muted = false; v.src = S.url;
   document.querySelector(`input[name=part][value=${mp4.secs > 420 ? 'some' : 'all'}]`).checked = true;
   await restore();
-  show(S.lines.length ? 'script' : 'ready'); if (again) S.kept = S.id; keep();
-  (async () => { for (let i = 0; i * 30 < mp4.secs && S.file === file; i++) await block(i); })().catch(e => { if (S.file !== file) return; $('note').className = 'note bad'; $('note').textContent = e instanceof Oops ? e.message : 'Не вдалося прочитати звук цього відео.'; });
+  show(S.lines.length ? 'script' : 'ready');
+  if (mp4.secs <= 180) (async () => { for (let i = 0; i * 30 < mp4.secs && S.file === file; i++) await block(i); })().catch(e => { if (S.file !== file) return; $('note').className = 'note bad'; $('note').textContent = e instanceof Oops ? e.message : 'Не вдалося прочитати звук цього відео.'; });
 }
-/* Слухаємо відео шматками по 30 секунд: рівні для доріжки й пошук голосів */
+/* Слухаємо відео шматками по 30 секунд: рівні для доріжки, пошук голосів і стиснений звук для Gemini. Довге відео слухаємо лише там, де треба. */
 function block(i) {
-  return S.blocks[i] ||= (async () => {
-    const { audio, mp4, lev } = S, a = i * 30, b = Math.min(mp4.secs, a + 30), r = await dsp.scan(await audio.read(a, b), audio.rate), k = Math.round(a / STEP);
-    lev.set(r.lev.subarray(0, Math.max(0, lev.length - k)), k);
+  const { blocks, audio, mp4, lev, monos } = S;
+  return blocks[i] ||= (async () => {
+    const a = i * 30, b = Math.min(mp4.secs, a + 30), r = await dsp.scan(await audio.read(a, b), audio.rate), k = Math.round(a / STEP);
+    lev.set(r.lev.subarray(0, Math.max(0, lev.length - k)), k); if (monos.size < 40) monos.set(i, toInt16(r.mono));
     if (S.mp4 !== mp4) return;
     for (let j = 0; j < r.full.length; j++) { const p = Math.floor((k + j) * STEP * PER); if (p < view.a.length) view.a[p] = Math.max(view.a[p], Math.min(1, Math.sqrt(r.full[j] * 5))); }
     paint();
-  })();
+  })().catch(e => { blocks[i] = null; throw e; });
+}
+async function mono(a, b) {                                    // звук між a і b для Gemini: 16 кГц, один канал
+  const out = new Float32Array(Math.round((b - a) * 16000)), { blocks, monos } = S;
+  for (let i = Math.floor(a / 30); i * 30 < b; i++) {
+    if (!monos.has(i)) { blocks[i] = null; await block(i); }
+    const x = monos.get(i), at = Math.round((i * 30 - a) * 16000); if (!x) continue;
+    for (let j = Math.max(0, -at), e = Math.min(x.length, out.length - at); j < e; j++) out[at + j] = x[j] / 32767;
+    if (monos.size > 30 && (i + 1) * 30 <= b) monos.delete(i);
+  }
+  return out;
 }
 
 const range = () => { const secs = S.mp4.secs; return $('partRow').hidden || document.querySelector('input[name=part]:checked').value === 'all' ? [0, secs] : [Math.min(S.from, Math.max(0, secs - 5)), Math.min(secs, S.from + +$('len').value)]; };
@@ -122,8 +146,6 @@ function save() {
     for (const [k] of old) { memory.drop('projects', k); for (const t of await memory.keys('takes')) if (String(t).startsWith(k + '/')) memory.drop('takes', t); }
   }, 500);
 }
-/* Android може закрити додаток посеред роботи: останнє відео лишаємо під рукою, щоб не шукати його знову */
-function keep() { if (S.kept === S.id || S.file.size > 1e9) return; S.kept = S.id; memory.put('files', 'last', { file: S.file, name: S.file.name }); }
 async function restore() {
   const p = await memory.get('projects', S.id); if (!p?.lines?.length) return;
   S.manner = voice.MANNERS[p.manner] ? p.manner : 'clear'; S.gain = p.gain || 0; S.cast = p.cast; S.lines = p.lines; for (const c of S.cast) if (c.sample) c.key = ownKey(c);
@@ -145,25 +167,13 @@ function pieces(t0, t1, talk) {                                // шматки �
   while (t1 - a > 50) { let cut = a + 45; for (let i = talk.length - 1; i > 0; i--) { const m = (talk[i - 1][1] + talk[i][0]) / 2; if (m < a + 45 && m > a + 12) { cut = m; break; } } out.push([a, cut]); a = cut; }
   out.push([a, t1]); return out;
 }
-async function shots(times, signal) {                          // кадри, щоб Gemini бачив, хто говорить
-  const v = document.createElement('video'), c = document.createElement('canvas'), out = []; v.muted = true; v.playsInline = true; v.preload = 'auto';
-  const got = (ev, ms) => new Promise(r => { const end = ok => { clearTimeout(t); v.removeEventListener(ev, h); r(ok); }, h = () => end(true), t = setTimeout(() => end(false), ms); v.addEventListener(ev, h); });
-  let wait = got('loadedmetadata', 6000); v.src = S.url;
-  if (!await wait || !v.videoWidth) return out;
-  const k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight)), g = c.getContext('2d'); c.width = v.videoWidth * k; c.height = v.videoHeight * k; let miss = 0;
-  for (const at of times) {
-    if (signal.aborted) break;
-    wait = got('seeked', 2500); v.currentTime = at; if (!await wait) { if (++miss > 2) break; continue; }
-    g.drawImage(v, 0, 0, c.width, c.height); out.push({ at, jpeg: c.toDataURL('image/jpeg', .62).split(',')[1] });
-  }
-  v.removeAttribute('src'); v.load(); return out;
-}
-
 async function listen(byHand) {
-  const stopper = S.busy = new AbortController(), { signal } = stopper, [t0, t1] = range(), mp4 = S.mp4;
+  const stopper = S.busy = new AbortController(), { signal } = stopper, [t0, t1] = range(), mp4 = S.mp4; let how = '';
+  trail.begin('розпізнавання', () => stopper.abort(new Oops('Телефон почав зависати, тому додаток спинив роботу. Закрийте інші вкладки й програми та спробуйте ще раз.', '', 'sick')));
   $('video').pause(); show('work'); step('prep'); fine('form'); scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' });
   try {
     await awake(async () => {
+      trail.step('звук');
       for (let i = Math.floor(t0 / 30); i * 30 < t1; i++) { await block(i); step('prep', percent(Math.min(1, ((i + 1) * 30 - t0) / (t1 - t0)))); signal.throwIfAborted(); }
       const i0 = Math.round(t0 / STEP), z = i0 * STEP, lev = S.lev.slice(i0, Math.round(t1 / STEP)), talk = segments(lev).map(([a, b]) => [a + z, b + z]);
       let people, lines;
@@ -172,12 +182,13 @@ async function listen(byHand) {
         for (const [a, b] of talk) { const n = Math.ceil((b - a) / 7); for (let i = 0; i < n; i++) lines.push({ start: a + (b - a) * i / n, end: a + (b - a) * (i + 1) / n, who: 'P1', src: '', uk: '', mood: 'neutral', how: 'normal' }); }
         if (!lines.length) throw new Oops('У цьому уривку не чути голосу. Виберіть інший.');
       } else {
-        const cuts = pieces(t0, t1, talk), list = [], every = Math.max(1, Math.ceil(talk.length / (45 * Math.ceil((t1 - t0) / 280)))), views = await shots(talk.filter((_, i) => i % every === 0).map(([a, b]) => (a + b) / 2), signal);
-        for (const [a, b] of cuts) { const r = await dsp.scan(await S.audio.read(a, b), S.audio.rate); list.push({ t0: a, mono: r.mono, talk: talk.filter(([x, y]) => y > a && x < b).map(([x, y]) => [Math.max(a, x), Math.min(b, y)]), frames: views.filter(f => f.at >= a && f.at < b) }); signal.throwIfAborted(); }
-        step('hear'); const since = Date.now(), beat = setInterval(() => step('hear', span((Date.now() - since) / 1000)), 1000);
+        const every = Math.max(1, Math.ceil(talk.length / (45 * Math.ceil((t1 - t0) / 280)))); let views = [];
+        if (store.get('steady') === 1) { trail.step('кадри'); views = await stills(mp4, talk.filter((_, i) => i % every === 0).map(([a, b]) => (a + b) / 2), signal); signal.throwIfAborted(); }   // лише там, де розпізнавання без кадрів уже пройшло спокійно
+        const list = pieces(t0, t1, talk).map(([a, b]) => ({ t0: a, secs: b - a, mono: () => mono(a, b), talk: talk.filter(([x, y]) => y > a && x < b).map(([x, y]) => [Math.max(a, x), Math.min(b, y)]), frames: views.filter(f => f.at >= a && f.at < b) }));
+        step('hear'); trail.step('Gemini'); const since = Date.now(), beat = setInterval(() => step('hear', span((Date.now() - since) / 1000)), 1000);
         try { ({ people, lines } = await recognise({ key: key(), parts: list, title: $('title').value.trim(), language: $('from').value, known: S.cast.map(({ id, name }) => ({ id, name })), signal })); } finally { clearInterval(beat); }
         if (!lines.length) throw new Oops('Gemini не почув тут жодної репліки. Виберіть інший уривок або впишіть переклад самі.');
-        step('snap');
+        step('snap'); trail.step('репліки'); await pause(30);
         const said = lines.map(l => [l.start, l.end]);
         lines.forEach((l, i) => { const [a, b] = snap(lev, l.start - z, l.end - z, [(lines[i - 1]?.end ?? t0) - z, (lines[i + 1]?.start ?? t1) - z]); if (b - a > .25) { l.start = a + z; l.end = b + z; } });
         lines.forEach((l, i) => l.said = said[i]); lines.sort((a, b) => a.start - b.start).forEach((l, i) => { const n = lines[i + 1]; if (n && n.who === l.who && n.start < l.end) l.end = Math.max(l.start + .2, n.start - .02); });
@@ -187,15 +198,17 @@ async function listen(byHand) {
       if (S.mp4 !== mp4) return;
       S.lines = [...S.lines.filter(l => l.end <= t0 + .01 || l.start >= t1 - .01), ...lines.map(l => ({ id: Math.random().toString(36).slice(2, 9), seed: 1 + Math.floor(Math.random() * 1e6), takes: new Map(), ...l }))].sort((a, b) => a.start - b.start);
       S.cast = [...S.cast, ...people.filter(p => !S.cast.some(x => x.id === p.id))].filter(p => S.lines.some(l => l.who === p.id));
+      if (S.monos.size > 20) S.monos.clear(); how = plural(S.lines.length, 'репліка', 'репліки', 'реплік'); if (!byHand && store.get('steady') !== -1) store.set('steady', 1);
       drop(); draw(); lane(); show('script'); save(); $('note').textContent = `${S.file.name}, ${span(mp4.secs)}`;
       $('script').scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
     });
   } catch (e) {
     if (S.mp4 !== mp4) return;
-    show(S.lines.length ? 'script' : 'ready'); if (signal.aborted) return;
+    if (signal.aborted) e = signal.reason; how = e.name === 'AbortError' ? 'Скасовано' : e.message;
+    show(S.lines.length ? 'script' : 'ready'); if (e.name === 'AbortError') return;
     console.error(e); const t = e instanceof Oops ? e.message : 'Щось пішло не так. Спробуйте ще раз.';
     if (e.kind === 'key') fail('key', t); else { fail('form', t); if (e.more || !(e instanceof Oops)) $('formErr').append(el('small', { className: 'hint', textContent: ' ' + (e.more || e) })); }
-  } finally { if (S.busy === stopper) S.busy = null; if (S.mode === 'script') bar(); }
+  } finally { journal(trail.end(how)); if (S.busy === stopper) S.busy = null; if (S.mode === 'script') bar(); }
 }
 
 /* ------------------------------------------------------------------ *
@@ -305,9 +318,9 @@ async function build(signal, report) {
   const made = await enc.finish(); if (!probe || !await settle(made, mp4.scale, r, probe.pcm, probe.at)) made.track.edits[0].len = Math.round(made.fed / r * mp4.scale);
   made.track.lang = [...'ukr'].reduce((s, c) => s * 32 + c.charCodeAt(0) - 96, 0);
   const exotic = !/^(avc[13]|hvc1|hev1|dvh[1e]|dvhe|av01|vp0[89]|mp4v)$/.test(mp4.video.codec), name = file.name.replace(/\.[^.]+$/, '') + ' - українською';
-  const blob = buildMp4({ ftyp: exotic ? mp4.ftyp : FTYP, scale: mp4.scale, tracks: [mp4.video, made.track], type: exotic ? 'video/quicktime' : 'video/mp4' });
-  drop();
-  const sound = buildMp4({ scale: mp4.scale, tracks: [made.track], type: 'audio/mp4' }), subs = new Blob([S.lines.filter(l => l.uk).map((l, i) => `${i + 1}\n${srt(l.start)} --> ${srt(l.end)}\n${l.uk}\n`).join('\n')], { type: 'application/x-subrip' });
+  const blob = await buildMp4({ ftyp: exotic ? mp4.ftyp : FTYP, scale: mp4.scale, tracks: [mp4.video, made.track], type: exotic ? 'video/quicktime' : 'video/mp4' });
+  signal.throwIfAborted(); drop();
+  const sound = await buildMp4({ scale: mp4.scale, tracks: [made.track], type: 'audio/mp4' }), subs = new Blob([S.lines.filter(l => l.uk).map((l, i) => `${i + 1}\n${srt(l.start)} --> ${srt(l.end)}\n${l.uk}\n`).join('\n')], { type: 'application/x-subrip' });
   S.result = { sig, blob, name: name + (exotic ? '.mov' : '.mp4'), url: URL.createObjectURL(blob), sound: URL.createObjectURL(sound), subs: URL.createObjectURL(subs) };
   const put = (id, url, n) => { $(id).href = url; $(id).download = n; };
   put('save', S.result.url, S.result.name); put('saveSound', S.result.sound, name + '.m4a'); put('saveSubs', S.result.subs, name + '.srt');
@@ -429,7 +442,7 @@ function assign(l, id) {
   l.who = id; S.cast = S.cast.filter(p => S.lines.some(x => x.who === p.id)); renderCast(); S.lines.forEach(row); const o = S.open; if (o) { toggle(o); toggle(o); } lane(); bar(); save();
 }
 async function tighten(list) {
-  await work(async signal => { bar('Скорочую текст', null); const r = await shorten({ key: key(), signal, lines: list.map(l => ({ src: l.src, uk: l.uk, max: Math.max(6, Math.floor(l.uk.length * (take(l) ? Math.min(.9, room(l) * 1.1 / (take(l).length / voice.RATE)) : .75))) })) }); list.forEach((l, i) => { l.uk = r[i]; row(l); }); if (list.includes(S.open)) { const o = S.open; toggle(o); toggle(o); } save(); });
+  await work(async signal => { bar('Скорочую текст', null); const r = await shorten({ key: key(), signal, lines: list.map(l => ({ src: l.src, uk: l.uk, max: Math.max(6, Math.floor(l.uk.length * (take(l) ? Math.min(.9, room(l) * 1.1 / (take(l).length / voice.RATE)) : .75))) })) }); list.forEach((l, i) => { l.uk = r[i]; row(l); }); if (list.includes(S.open)) { const o = S.open; toggle(o); toggle(o); } save(); }, 'скорочення');
 }
 
 /* ------------------------------------------------------------------ *
@@ -453,32 +466,32 @@ function trouble(e) {
   if (e?.name === 'AbortError') return; console.error(e); S.fallen = e?.kind === 'dead';
   $('barErr').replaceChildren(e instanceof Oops ? e.message : 'Щось пішло не так. Спробуйте ще раз.', el('small', { textContent: e instanceof Oops ? e.more : String(e?.message || e) })); $('barErr').hidden = false;
 }
-async function work(f) {                                       // одна робота за раз, екран не гасне
-  if (S.busy) return; const me = S.busy = new AbortController(), id = S.id; $('barErr').hidden = true; stop(); bar('', null);
-  try { return await awake(() => f(me.signal)); } catch (e) { if (S.id === id && !me.signal.aborted) trouble(e); }
-  finally { if (S.busy === me) S.busy = null; if (S.id === id) { for (const l of S.lines) if (l.busy) { l.busy = false; row(l); } bar(); } }
+async function work(f, job = 'озвучення') {                                       // одна робота за раз, екран не гасне
+  if (S.busy) return; const me = S.busy = new AbortController(), id = S.id; $('barErr').hidden = true; stop(); bar('', null); let how = ''; trail.begin(job);
+  try { return await awake(() => f(me.signal)); } catch (e) { how = me.signal.aborted ? 'Скасовано' : `${e.message} ${e.more || ''}`.trim(); if (S.id === id && !me.signal.aborted) trouble(e); }
+  finally { journal(trail.end(how)); if (S.busy === me) S.busy = null; if (S.id === id) { for (const l of S.lines) if (l.busy) { l.busy = false; row(l); } bar(); } }
 }
 const mb = b => b > 1e9 ? comma(b / 1e9) + ' ГБ' : Math.round(b / 1e6) + ' МБ';
 async function wake(signal) {                                  // рушій: завантажити або дістати з пам'яті
   if (voice.isReady()) return;
-  const had = await voice.saved(); let last = 0;
+  await trail.step('рушій'); const had = await voice.saved(); let last = 0;
   await Promise.race([voice.load(p => { if (S.busy?.signal === signal && performance.now() - last > 200) { last = performance.now(); bar(p.loaded >= p.total * .999 ? 'Готую рушій, ще пів хвилини' : `${had ? 'Відкриваю рушій' : 'Завантажую рушій'}: ${mb(p.loaded)} з ${mb(p.total)}`, p.loaded / p.total); } gauge(p, had); }), new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason), { once: true }))]);
 }
 voice.onextra(p => { if (S.busy) bar(`Довантажую: ${mb(p.loaded)} з ${mb(p.total)}`, p.loaded / p.total); });
 
 const run = (list, only) => work(async signal => {
   await wake(signal);
-  const since = Date.now(), all = list.reduce((s, l) => s + l.end - l.start, 0); let gone = 0;
+  const all = list.reduce((s, l) => s + l.end - l.start, 0); let gone = 0;
   for (const [i, l] of list.entries()) {
     const left = (all - gone) * S.pace * (S.manner === 'close' ? 2 : 1); bar(list.length > 1 ? `Репліка ${i + 1} з ${list.length}, ще ${span(left)}` : 'Озвучую репліку', list.length > 1 ? gone / all : null);
-    l.busy = true; row(l);
+    l.busy = true; row(l); trail.step(`репліка ${i + 1}`); await pause(i ? 300 : 30);   // перепочинок, щоб телефон устигав відповідати на дотики
     try { await voiceLine(l, signal); } catch (e) { l.busy = false; if (signal.aborted || ['dead', 'gpu', 'net'].includes(e.kind) || /lost|memory/i.test(e.more || e)) { row(l); throw e; } l.trouble = e instanceof Oops ? `${e.message} ${e.more}` : 'Не вийшло. Натисніть «Ще раз».'; console.error(e); }
     l.busy = false; gone += l.end - l.start; row(l); lane(); signal.throwIfAborted();
   }
   if (only) { if (!list[0].trouble) { bar('Зараз зазвучить', null); await new Promise(yes => hear(list[0], 'new', yes).catch(trouble).finally(yes)); } return; }
   if (!S.lines.some(take)) throw new Oops('Жодна репліка не озвучилася.', S.lines.find(l => l.trouble)?.trouble || '');
-  bar('Збираю відео', 0); await build(signal, p => bar(`Збираю відео: ${percent(p)}`, p));
-  console.info(`готово за ${Math.round((Date.now() - since) / 1000)} с`); $('done').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+  bar('Збираю відео', 0); trail.step('збирання'); await build(signal, p => bar(`Збираю відео: ${percent(p)}`, p));
+  $('done').scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
 });
 function trial() {                                             // проба: одна зручна репліка обраним голосом
   const good = l => l.uk && l.how === 'normal' && l.end - l.start > 1.4 && l.end - l.start < 6 && words(l.uk) > 2, l = S.open?.uk ? S.open : S.lines.filter(good).sort((a, b) => (b.takes.size > 0) - (a.takes.size > 0))[0] || S.lines.find(x => x.uk);
@@ -530,11 +543,18 @@ $('addLine').onclick = () => {
 };
 addEventListener('beforeunload', e => { if (S.busy && S.mode === 'script') e.preventDefault(); });
 let prompt; addEventListener('beforeinstallprompt', e => { e.preventDefault(); prompt = e; $('install').hidden = false; }); $('install').onclick = async () => { prompt?.prompt(); await prompt?.userChoice; $('install').hidden = true; }; addEventListener('appinstalled', () => $('install').hidden = true);
-if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
+if ('serviceWorker' in navigator && isSecureContext) {
+  const old = navigator.serviceWorker.controller;              // з'явилася нова версія: відкриваємо її одразу, якщо людина ще нічого не почала
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (old && !S.file && !S.busy && $('engineBar').hidden && (!key() || $('keep').checked)) location.reload(); });
+  navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
+}
 show('empty'); engineRow();
 memory.get('files', 'last').then(f => { if (!f?.file || S.file) return; $('resume').hidden = false; $('resume').textContent = `Продовжити: ${f.name}`; $('resume').onclick = () => choose(f.file, true); });
 if (new URLSearchParams(location.search).has('shared')) {      // відео прийшло через «Поділитися» з галереї
   history.replaceState(null, '', location.pathname);
   caches.open('shared').then(async c => { const r = await c.match('video'); if (!r) return; const b = await r.blob(); c.delete('video'); choose(new File([b], decodeURIComponent(r.headers.get('x-name') || 'відео.mp4'), { type: b.type })); }).catch(() => {});
 }
-voice.support().then(bad => { if (bad) { $('engine').disabled = true; $('engineHint').textContent = bad; $('engineHint').className = 'err full'; } });
+{ const bad = voice.glance(); if (bad) { $('engine').disabled = true; $('engineHint').textContent = bad; $('engineHint').className = 'err full'; } }
+/* Журнал останньої роботи. Якщо її обірвало, кажемо про це одразу */
+function journal(l) { if (!l) return; $('trail').hidden = false; $('trailText').textContent = trail.tell(l); }
+trail.last().then(l => { if (!l) return; journal(l); if (!l.open) return; if (l.steps.at(-1)?.name === 'кадри') store.set('steady', -1); if (!S.file) { $('broke').textContent = `Минулого разу роботу обірвало. ${trail.tell(l)}`; $('broke').hidden = false; } });

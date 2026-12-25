@@ -34,10 +34,10 @@ const open = () => base ||= new Promise((yes, no) => {
   q.onupgradeneeded = () => { for (const n of ['projects', 'takes', 'files']) q.result.createObjectStore(n); };
   q.onsuccess = () => yes(q.result); q.onerror = () => no(q.error);
 });
-const ask = async (box, mode, f) => { const b = await open(); return new Promise((yes, no) => { const t = b.transaction(box, mode), r = f(t.objectStore(box)); t.oncomplete = () => yes(r?.result); t.onerror = t.onabort = () => no(t.error); }); };
+const ask = async (box, mode, f, sure) => { const b = await open(); return new Promise((yes, no) => { const t = b.transaction(box, mode, sure ? { durability: 'strict' } : {}), r = f(t.objectStore(box)); t.oncomplete = () => yes(r?.result); t.onerror = t.onabort = () => no(t.error); }); };
 export const memory = {
   get: (box, key) => ask(box, 'readonly', s => s.get(key)).catch(() => undefined),
-  put: (box, key, v) => ask(box, 'readwrite', s => s.put(v, key)).catch(e => console.warn('не збережено', e)),
+  put: (box, key, v, sure) => ask(box, 'readwrite', s => s.put(v, key), sure).catch(e => console.warn('не збережено', e)),
   drop: (box, key) => ask(box, 'readwrite', s => s.delete(key)).catch(() => {}),
   keys: box => ask(box, 'readonly', s => s.getAllKeys()).catch(() => []),
 };

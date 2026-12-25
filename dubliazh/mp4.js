@@ -5,6 +5,17 @@ const cc = (d, o) => String.fromCharCode(d.getUint8(o), d.getUint8(o + 1), d.get
 const u64 = (d, o) => d.getUint32(o) * 2 ** 32 + d.getUint32(o + 4);
 const read = async (file, from, to) => new DataView(await file.slice(from, to).arrayBuffer());
 
+/* Файл із галереї на Android лежить за системним посередником: кожне звернення до нього дороге, а сотні підряд
+   вішають увесь телефон. Тому читаємо великими шматками, по черзі, і ніколи не складаємо відео з дрібних посилань на файл. */
+export class Window {
+  constructor(src, size = 8 << 20) { this.src = src; this.size = size; this.a = this.b = 0; this.data = null; }
+  async bytes(a, b) {                                          // b - a не більше за size
+    if (this.src instanceof Uint8Array) return this.src.subarray(a, b);
+    if (a < this.a || b > this.b) { const d = new Uint8Array(await this.src.slice(a, Math.min(this.src.size, a + this.size)).arrayBuffer()); this.data = d; this.a = a; this.b = a + d.length; }
+    return this.data.subarray(a - this.a, b - this.a);
+  }
+}
+
 function kids(d, from, to) {
   const list = [];
   for (let o = from; o + 8 <= to;) {
@@ -19,14 +30,15 @@ function kids(d, from, to) {
 const find = (d, box, ...path) => { for (const t of path) box = box && kids(d, box.body, box.end).find(b => b.type === t); return box; };
 
 async function topBoxes(file) {
-  const list = [];
+  const list = [], w = new Window(file, 1 << 16);
   for (let o = 0; o + 8 <= file.size;) {
-    const d = await read(file, o, o + 16);
+    const h = await w.bytes(o, Math.min(file.size, o + 16)), d = new DataView(h.buffer, h.byteOffset, h.length);
     let size = d.getUint32(0), head = 8;
     const type = cc(d, 4);
     if (size === 1 && d.byteLength >= 16) { size = u64(d, 8); head = 16; } else if (size === 0) size = file.size - o;
     if (size < head || !/^[\x20-\x7e\xa9]{4}$/.test(type)) break;
-    list.push({ type, at: o, size, head });
+    const b = { type, at: o, size, head }; list.push(b);
+    if (type === 'moof' && size <= w.size) b.data = new DataView((await w.bytes(o, o + size)).slice().buffer);
     o += size;
   }
   return list;
@@ -82,7 +94,7 @@ async function readFragments(file, tops, d, root, tracks, scale) {
   for (const x of kids(d, find(d, root, 'mvex').body, find(d, root, 'mvex').end)) if (x.type === 'trex') norm[d.getUint32(x.body + 4)] = [8, 12, 16, 20].map(o => d.getUint32(x.body + o));
   for (const b of tops) {
     if (b.type !== 'moof') continue;
-    const m = await read(file, b.at, b.at + b.size);
+    const m = b.data || await read(file, b.at, b.at + b.size);
     let after = b.at;
     for (const traf of kids(m, b.head, b.size)) {
       if (traf.type !== 'traf') continue;
@@ -205,7 +217,7 @@ function trakBox({ t, id, media, edits, shown, chunks }, wide) {
       full('hdlr', 0, 0, words([0]), chars(audio ? 'soun' : 'vide'), words([0, 0, 0]), chars(audio ? 'SoundHandler\0' : 'VideoHandler\0')),
       box('minf', audio ? full('smhd', 0, 0, words([0])) : full('vmhd', 0, 1, words([0, 0])), box('dinf', full('dref', 0, 0, words([1]), full('url ', 0, 1))), box('stbl', ...stbl))));
 }
-export function buildMp4({ ftyp = FTYP, scale, tracks, type }) {
+export async function buildMp4({ ftyp = FTYP, scale, tracks, type }) {
   const plan = tracks.map((t, i) => {
     const edits = t.edits.map(e => ({ from: e.from, len: editLen(t, e, scale) })), real = edits.findIndex(e => e.from >= 0);
     const lead = real < 0 ? 0 : edits.slice(0, real).reduce((s, e) => s + e.len, 0) / scale - edits[real].from / t.scale;
@@ -217,13 +229,20 @@ export function buildMp4({ ftyp = FTYP, scale, tracks, type }) {
     for (const { c } of order) { c.at = base; base += c.bytes; }
     return box('moov', full('mvhd', 0, 0, words([0, 0, scale, Math.max(...plan.map(p => p.shown)), 65536, 0x1000000, 0, 0]), PLAIN, words([0, 0, 0, 0, 0, 0, plan.length + 1])), ...plan.map(p => trakBox(p, wide)));
   };
-  const parts = [ftyp, moov(ftyp.length + moov(0).length + (wide ? 16 : 8)), wide ? join(words([1]), chars('mdat'), words([Math.floor((total + 16) / 2 ** 32), (total + 16) % 2 ** 32])) : join(words([total + 8]), chars('mdat'))];
-  for (const { p: { t }, c } of order)
+  const head = moov(ftyp.length + moov(0).length + (wide ? 16 : 8)), mdat = wide ? join(words([1]), chars('mdat'), words([Math.floor((total + 16) / 2 ** 32), (total + 16) % 2 ** 32])) : join(words([total + 8]), chars('mdat'));
+  const parts = [], shelf = new Uint8Array(4 << 20), windows = new Map(); let fill = 0;
+  const flush = () => { if (fill) parts.push(new Blob([shelf.subarray(0, fill)])); fill = 0; };
+  const put = u => { while (u.length) { const n = Math.min(u.length, shelf.length - fill); shelf.set(u.subarray(0, n), fill); fill += n; u = u.subarray(n); if (fill === shelf.length) flush(); } };
+  put(ftyp); put(head); put(mdat);
+  for (const { p: { t }, c } of order) {
+    if (!windows.has(t.src)) windows.set(t.src, new Window(t.src)); const w = windows.get(t.src);
     for (let i = c.first, a = t.at[i], b = a; i <= c.first + c.n; i++) {
       if (i < c.first + c.n && t.at[i] === b) { b += t.size[i]; continue; }
-      if (b > a) parts.push(t.src.slice(a, b));
+      for (let p = a; p < b; p += w.size) put(await w.bytes(p, Math.min(b, p + w.size)));
       if (i < c.first + c.n) { a = t.at[i]; b = a + t.size[i]; }
     }
+  }
+  flush();
   return new Blob(parts, { type });
 }
 

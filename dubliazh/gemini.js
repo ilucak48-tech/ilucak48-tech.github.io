@@ -66,7 +66,7 @@ async function generate(key, system, parts, schema, signal) {
 }
 
 const RULES = `You are the dubbing director and translator of a professional Ukrainian dub of films and anime.
-You receive a scene as consecutive AUDIO PARTS (with times where a detector heard a voice) and still FRAMES from it.
+You receive a scene as consecutive AUDIO PARTS (with times where a detector heard a voice) and, sometimes, still FRAMES from it.
 Transcribe every spoken line and translate it for the Ukrainian voice actors.
 
 LINES
@@ -76,7 +76,7 @@ LINES
 - Never invent a line you do not hear.
 
 SPEAKERS
-- Give every person a stable id (P1, P2, ...). The same person keeps the same id in all parts. Tell people apart by voice first (pitch, timbre, age, manner), then by the frames.
+- Give every person a stable id (P1, P2, ...). The same person keeps the same id in all parts. Tell people apart by voice first (pitch, timbre, age, manner), then by the frames, if there are any.
 - "name": the character's name in Ukrainian if you are sure of it, otherwise a short description in Ukrainian, such as "Дівчина в окулярах".
 
 UKRAINIAN TEXT
@@ -106,22 +106,23 @@ const SCHEMA = {
 export const tidy = s => String(s || '').replace(/[*_#<>[\]{}]|\([^)]*\)/g, ' ').replace(/[«»"„“”]/g, '').replace(/[’ʼ`´]/g, '\'').replace(/\s+([,.!?…:;])/g, '$1').replace(/\s+/g, ' ').trim();
 export const ended = s => { s = s.replace(/[\s;:—–-]+$/, ''); return /[\p{L}\p{N}]$/u.test(s) ? s + '.' : s; };   // кома в кінці лишається: фраза продовжується в наступній репліці
 
-/** parts: [{ t0, mono (16 кГц), talk: [[початок, кінець]], frames: [{ at, jpeg }] }] → { people, lines } з часом від початку відео */
+/** parts: [{ t0, secs, mono: async () => звук 16 кГц, talk: [[початок, кінець]], frames: [{ at, jpeg }] }] → { people, lines } з часом від початку відео */
 export async function recognise({ key, parts, title, names, language, known = [], signal, onstep = () => {} }) {
   const out = { people: [...known], lines: [] }, groups = []; let size = Infinity;
-  for (const p of parts) { if (size + p.mono.length * 2 > 9.4e6) { groups.push([]); size = 0; } groups.at(-1).push(p); size += p.mono.length * 2; }
+  for (const p of parts) { const n = p.secs * 32000; if (size + n > 9.4e6) { groups.push([]); size = 0; } groups.at(-1).push(p); size += n; }
   for (const [g, group] of groups.entries()) {
     onstep(g, groups.length);
     const list = [{ text: [title && `Title: ${title}.`, `Original language: ${language}.`, names && `Spell these names exactly so: ${names}.`,
       out.people.length && 'People already met (keep their ids): ' + out.people.map(p => `${p.id} = ${p.name}`).join('; ') + '.', out.lines.length && 'The scene so far: ' + out.lines.slice(-8).map(l => `${l.who}: ${l.uk}`).join(' / ')].filter(Boolean).join('\n') }];
-    group.forEach((p, i) => {
-      list.push({ text: `AUDIO PART ${i + 1}, ${(p.mono.length / 16000).toFixed(2)} s long. Voice detected at: ${p.talk.map(([a, b]) => `${(a - p.t0).toFixed(2)}-${(b - p.t0).toFixed(2)}`).join(', ') || 'nowhere'}.` }, { inlineData: { mimeType: 'audio/wav', data: base64(wav(p.mono, 16000)) } });
+    for (const [i, p] of group.entries()) {
+      list.push({ text: `AUDIO PART ${i + 1}, ${p.secs.toFixed(2)} s long. Voice detected at: ${p.talk.map(([a, b]) => `${(a - p.t0).toFixed(2)}-${(b - p.t0).toFixed(2)}`).join(', ') || 'nowhere'}.` }, { inlineData: { mimeType: 'audio/wav', data: base64(wav(await p.mono(), 16000)) } });
       for (const f of p.frames) list.push({ text: `FRAME at ${(f.at - p.t0).toFixed(1)} s of part ${i + 1}:` }, { inlineData: { mimeType: 'image/jpeg', data: f.jpeg } });
-    });
+      signal?.throwIfAborted();
+    }
     const r = await generate(key, RULES, list, SCHEMA, signal);
     for (const p of r.people || []) if (p?.id && !out.people.some(x => x.id === p.id)) out.people.push({ id: String(p.id), name: tidy(p.name) || String(p.id) });
     for (const l of r.lines || []) {
-      const p = group[l.part - 1] || group[0], len = p.mono.length / 16000, a = Math.max(0, Math.min(len, +l.start || 0)), b = Math.max(a + .2, Math.min(len, +l.end || 0)), uk = ended(tidy(l.uk));
+      const p = group[l.part - 1] || group[0], len = p.secs, a = Math.max(0, Math.min(len, +l.start || 0)), b = Math.max(a + .2, Math.min(len, +l.end || 0)), uk = ended(tidy(l.uk));
       if (uk && a < len) out.lines.push({ start: p.t0 + a, end: p.t0 + b, who: String(l.who), src: String(l.src || '').trim(), uk, mood: MOODS[l.mood] ? l.mood : 'neutral', how: HOWS[l.how] ? l.how : 'normal' });
     }
   }

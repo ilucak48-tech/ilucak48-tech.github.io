@@ -22,9 +22,10 @@ const session = 'dub-' + Math.random().toString(36).slice(2) + Date.now().toStri
 let mod = null, booting = null, up = false, known = new Set(), laci = false, dead = ''; const ids = new Map();
 export const isReady = () => up && !dead;
 
+/** Чи є тут узагалі доступ до відеочипа. Сам чип не чіпаємо: він потрібен лише для озвучення. */
+export const glance = () => !isSecureContext ? 'Рушій працює лише на захищеній сторінці (https).' : !navigator.gpu ? 'Цей браузер не має доступу до відеочипа. Відкрийте додаток у свіжому Chrome.' : null;
 export async function support() {                              // null, якщо все гаразд, інакше пояснення
-  if (!isSecureContext) return 'Рушій працює лише на захищеній сторінці (https).';
-  if (!navigator.gpu) return 'Цей браузер не має доступу до відеочипа. Відкрийте додаток у свіжому Chrome.';
+  const bad = glance(); if (bad) return bad;
   try { if (!await navigator.gpu.requestAdapter()) return 'Відеочип цього пристрою не підходить для рушія голосу.'; } catch (e) { return 'Відеочип не відповідає: ' + e; }
   return null;
 }

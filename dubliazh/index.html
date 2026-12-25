@@ -26,6 +26,7 @@
   <label class="pick loud" id="pick" for="file">Вибрати відео</label>
   <p class="note" id="note" role="status">MP4 або MOV</p>
   <button class="btn resume" type="button" id="resume" hidden></button>
+  <p class="note" id="broke" hidden></p>
 </header>
 
 <div class="screen" id="screen" hidden><video id="video" playsinline controls preload="auto"></video></div>
@@ -117,7 +118,8 @@
     </section>
   </div>
 
-  <p class="legal"><button class="link" type="button" id="install" hidden>Встановити на телефон</button> <a href="about.html">Про додаток</a></p>
+  <p class="legal"><button class="link" type="button" id="install" hidden>Встановити на телефон</button> <a href="about.html">Про додаток</a> <span class="hint">Версія 4</span></p>
+  <details id="trail" hidden><summary>Журнал останньої роботи</summary><p class="hint" id="trailText"></p></details>
 </section>
 
 <div class="bar" id="bar" hidden>
